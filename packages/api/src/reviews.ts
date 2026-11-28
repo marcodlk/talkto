@@ -281,20 +281,113 @@ export const SubmissionKind = Schema.Literals(["comment", "request_changes", "ap
 export type SubmissionKind = typeof SubmissionKind.Type;
 
 /**
- * Where a comment sits: the exact quoted text of one version's Markdown (or of one page's text),
- * the text just before and after it (up to 32 characters each), and its offsets in UTF-16 code
- * units, end exclusive (the W3C TextQuoteSelector and TextPositionSelector). On a page, start and
- * end are both 0 when the quote is not in the page's own text (a script wrote it).
+ * A comment on text: the exact quoted text of one version's Markdown (or of one page's text), the
+ * text just before and after it (up to 32 characters each), and its offsets in UTF-16 code units,
+ * end exclusive (the W3C TextQuoteSelector and TextPositionSelector). On a page, start and end are
+ * both 0 when the quote is not in the page's own text (a script wrote it).
  */
-export const Anchor = Schema.Struct({
+export const TextAnchor = Schema.Struct({
+  kind: Schema.Literal("text"),
   exact: Schema.String,
   prefix: Schema.String,
   suffix: Schema.String,
   start: M.Count,
   end: M.Count,
-}).annotate({ identifier: "ReviewAnchor" });
+}).annotate({ identifier: "ReviewTextAnchor" });
+/** Parsed text anchor. */
+export interface TextAnchor extends Schema.Schema.Type<typeof TextAnchor> {}
+
+/** Largest CSS selector, element text or label a comment on a page element keeps. */
+export const maxSelectorBytes = 1_024;
+export const maxElementText = 280;
+/**
+ * An element of an HTML page a comment is on: the CSS selector the viewer found to match it alone,
+ * its tag (`img`, `svg`, `g`, `h2`…), its text when it shows some (what a new version must still
+ * show for the comment to carry over), and for a picture the file of the version it shows.
+ */
+export const PageElement = Schema.Struct({
+  selector: Schema.String.check(M.textWithin(maxSelectorBytes), oneLine),
+  tag: Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9-]{0,63}$/)),
+  text: Schema.optionalKey(Schema.String.check(M.textWithin(maxElementText * 4), oneLine)),
+  src: Schema.optionalKey(FilePath),
+}).annotate({ identifier: "ReviewPageElement" });
+/** Parsed page element. */
+export interface PageElement extends Schema.Schema.Type<typeof PageElement> {}
+const pixels = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1_000_000 }));
+/**
+ * Part of a picture: a box in the picture's own pixels (whole numbers, inside it, with some area)
+ * and the picture's size, so the box means the same spot whatever the zoom it was drawn at.
+ */
+export const ImageBox = Schema.Struct({
+  x: pixels,
+  y: pixels,
+  w: pixels,
+  h: pixels,
+  naturalWidth: pixels,
+  naturalHeight: pixels,
+})
+  .check(
+    Schema.makeFilter(
+      (box: {
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+        naturalWidth: number;
+        naturalHeight: number;
+      }) =>
+        box.w > 0 &&
+        box.h > 0 &&
+        box.x + box.w <= box.naturalWidth &&
+        box.y + box.h <= box.naturalHeight
+          ? true
+          : "Expected a box with some area inside the picture",
+    ),
+  )
+  .annotate({ identifier: "ReviewImageBox" });
+/** Parsed box. */
+export interface ImageBox extends Schema.Schema.Type<typeof ImageBox> {}
+/** A comment on an element of a page; `exact` is its label, which agents read as the quote. */
+export const ElementAnchor = Schema.Struct({
+  kind: Schema.Literal("element"),
+  exact: Schema.String,
+  element: PageElement,
+}).annotate({ identifier: "ReviewElementAnchor" });
+/** Parsed element anchor. */
+export interface ElementAnchor extends Schema.Schema.Type<typeof ElementAnchor> {}
+/** A comment on part of a picture on a page; `exact` is its label, read as the quote. */
+export const RegionAnchor = Schema.Struct({
+  kind: Schema.Literal("region"),
+  exact: Schema.String,
+  element: PageElement,
+  box: ImageBox,
+}).annotate({ identifier: "ReviewRegionAnchor" });
+/** Parsed region anchor. */
+export interface RegionAnchor extends Schema.Schema.Type<typeof RegionAnchor> {}
+/**
+ * Where a comment sits: on quoted text, on an element of an HTML page (a picture, a diagram, a
+ * button), or on part of a picture. Every kind has `exact`: the quote, or a label naming the
+ * element or region.
+ */
+export const Anchor = Schema.Union([TextAnchor, ElementAnchor, RegionAnchor]).annotate({
+  identifier: "ReviewAnchor",
+});
 /** Parsed anchor. */
-export interface Anchor extends Schema.Schema.Type<typeof Anchor> {}
+export type Anchor = typeof Anchor.Type;
+/**
+ * What a person's new comment on an HTML page is on, when it is not text: an element, or a box on
+ * a picture (`element.src` names the picture's file). `quote` then carries its label.
+ */
+export const CommentTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("element"), element: PageElement }).annotate(strict),
+  Schema.Struct({
+    kind: Schema.Literal("region"),
+    element: PageElement,
+    box: ImageBox,
+  }).annotate(strict),
+]).annotate(strict);
+/** Parsed target. */
+export type CommentTarget = typeof CommentTarget.Type;
 /**
  * The document viewer's own record of where a comment sits on an HTML page, as JSON (its
  * `PersistedHtmlAnchor`): the quoted text and, when there is one, the element it is in.
@@ -464,7 +557,8 @@ export type ReadReviewQuery = typeof ReadReviewQuery.Type;
  * A person's new draft: a comment on a quote of the current version (`version` must be it, so a
  * comment made on a page that still shows an older one is refused rather than placed on text that
  * changed), or a reply to a thread. On an HTML page, `htmlAnchor` is the viewer's record of where
- * it sits. Only its author sees a draft until they submit their review.
+ * it sits, and `target` makes it a comment on an element or on part of a picture, with `quote` as
+ * its label. Only its author sees a draft until they submit their review.
  */
 export const NewCommentDraft = Schema.Struct({
   kind: Schema.Literal("comment"),
@@ -472,6 +566,7 @@ export const NewCommentDraft = Schema.Struct({
   version: VersionNumber,
   ...selector,
   htmlAnchor: Schema.optionalKey(HtmlAnchor),
+  target: Schema.optionalKey(CommentTarget),
   body: CommentBody,
   suggestion: Schema.optionalKey(CommentBody),
 }).annotate(strict);
@@ -795,7 +890,7 @@ export const descriptions = {
   [reviseToolName]:
     "Publish a new version of a review you authored, as your explicitly selected participantId, with the whole new markdown or site and a one-line note of what changed. Allowed while the review is in_review or changes_requested; it returns to in_review, and earlier decisions stay only as history. TalkTo looks for each open thread's quoted text in the new version (on an HTML version, on the same page): found exactly once (repeats are told apart by the text around them), the thread moves to the new version (carried); otherwise it is marked outdated and stays on its version. Read the review and address every open thread before you revise; resolve the ones you addressed with resolve_annotation. Posts a short message in the review's conversation (one message). Reuse requestKey after an uncertain result.",
   [readToolName]:
-    "Read a review as your explicitly selected participantId: its status (in_review, changes_requested, approved or withdrawn), every version (number, format, note, author), the body of one version (the current one unless version is given): its markdown, or for an HTML version its file list and the text of one file (the entry page unless path is given), every comment thread with its page, quote, state (open, resolved or outdated), suggestion and replies, and every submitted review with its kind and summary. Read it when you are woken about a review before you revise. One read.",
+    "Read a review as your explicitly selected participantId: its status (in_review, changes_requested, approved or withdrawn), every version (number, format, note, author), the body of one version (the current one unless version is given): its markdown, or for an HTML version its file list and the text of one file (the entry page unless path is given), every comment thread with its page, quote (anchor.exact; anchor.kind is text, or element or region for a comment a person made on an element of a page or on a box of a picture: exact then names it, anchor.element gives its CSS selector, tag and picture file, and anchor.box the box in the picture's pixels), state (open, resolved or outdated), suggestion and replies, and every submitted review with its kind and summary. Read it when you are woken about a review before you revise. One read.",
   [submitToolName]:
     "Submit your review of a review's current version as your explicitly selected participantId, in one call: comments (each a quote copied from the document, its Markdown or rendered text, with prefix or suffix when the quote appears more than once, on an HTML version its page, your body and an optional suggestion: replacement text for the quote), replies to existing threads ({ annotationId, body }), and an optional decision: request_changes or approve, with an optional summary. Everything is published at once or nothing is: one comment whose quote is not found refuses the whole call. Without a decision the status stays; give at least one comment or reply then. You cannot decide on a review you authored. TalkTo posts one message naming what you submitted that @mentions the author (the author's own replies @mention the threads' authors). Refused once the review is approved or withdrawn. When the review decides a task's approval (review.task), an approval that makes it approved approves the task, and a request for changes keeps the task blocked with a note in its thread. Reuse requestKey after an uncertain result.",
   [resolveToolName]:

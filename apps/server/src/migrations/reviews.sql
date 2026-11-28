@@ -85,6 +85,8 @@ CREATE INDEX IF NOT EXISTS review_submissions_doc ON review_submissions(doc_id, 
 -- NULL) anchors to quoted text of one version, on an HTML version of one page: `version` is where
 -- it sits now (where it was made, or the newest version a revision carried it to) and
 -- created_version where it was made. html_anchor: the page viewer's own record of where it sits.
+-- target (JSON, NULL on text): a comment on an element of a page or a box on a picture, with the
+-- SHA-256 of the file it showed; exact then holds its label, prefix and suffix are empty.
 -- A reply (parent_id set) has no anchor and no state of its own. Offsets are UTF-16 code units,
 -- end exclusive; on a page both are 0 when the quote is not in the page's own text.
 CREATE TABLE IF NOT EXISTS review_annotations (
@@ -101,6 +103,7 @@ CREATE TABLE IF NOT EXISTS review_annotations (
   start_offset INTEGER CHECK (start_offset >= 0),
   end_offset INTEGER CHECK (end_offset >= start_offset),
   html_anchor TEXT CHECK (length(CAST(html_anchor AS BLOB)) BETWEEN 1 AND 16384),
+  target TEXT CHECK (json_valid(target) AND length(CAST(target AS BLOB)) <= 8192),
   body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) BETWEEN 1 AND 16384),
   suggestion TEXT CHECK (length(CAST(suggestion AS BLOB)) BETWEEN 1 AND 16384),
   author_participant_id TEXT NOT NULL CHECK (length(author_participant_id) = 36),
@@ -111,7 +114,8 @@ CREATE TABLE IF NOT EXISTS review_annotations (
   CHECK ((parent_id IS NULL) = (version IS NOT NULL AND created_version IS NOT NULL
     AND exact IS NOT NULL AND prefix IS NOT NULL AND suffix IS NOT NULL
     AND start_offset IS NOT NULL AND end_offset IS NOT NULL AND state IS NOT NULL)),
-  CHECK (parent_id IS NULL OR (suggestion IS NULL AND page IS NULL AND html_anchor IS NULL)),
+  CHECK (parent_id IS NULL OR (suggestion IS NULL AND page IS NULL AND html_anchor IS NULL
+    AND target IS NULL)),
   CHECK ((state = 'resolved') = (resolved_at IS NOT NULL AND resolved_by_participant_id IS NOT NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS review_annotations_doc ON review_annotations(doc_id, created_at);
@@ -136,6 +140,7 @@ CREATE TABLE IF NOT EXISTS review_drafts (
   start_offset INTEGER CHECK (start_offset >= 0),
   end_offset INTEGER CHECK (end_offset >= start_offset),
   html_anchor TEXT CHECK (length(CAST(html_anchor AS BLOB)) BETWEEN 1 AND 16384),
+  target TEXT CHECK (json_valid(target) AND length(CAST(target AS BLOB)) <= 8192),
   body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) BETWEEN 1 AND 16384),
   suggestion TEXT CHECK (length(CAST(suggestion AS BLOB)) BETWEEN 1 AND 16384),
   created_by_grant_id TEXT NOT NULL CHECK (length(created_by_grant_id) = 36),
@@ -145,7 +150,8 @@ CREATE TABLE IF NOT EXISTS review_drafts (
   UNIQUE (created_by_grant_id, request_key),
   CHECK ((parent_id IS NULL) = (version IS NOT NULL AND exact IS NOT NULL AND prefix IS NOT NULL
     AND suffix IS NOT NULL AND start_offset IS NOT NULL AND end_offset IS NOT NULL)),
-  CHECK (parent_id IS NULL OR (suggestion IS NULL AND page IS NULL AND html_anchor IS NULL))
+  CHECK (parent_id IS NULL OR (suggestion IS NULL AND page IS NULL AND html_anchor IS NULL
+    AND target IS NULL))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS review_drafts_author
   ON review_drafts(doc_id, author_participant_id, created_at);
@@ -167,7 +173,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS review_annotations_size_insert AFTER INSERT ON review_annotations BEGIN
   UPDATE history_size SET bytes = bytes + 128 + length(CAST(NEW.body AS BLOB))
     + coalesce(length(CAST(NEW.exact AS BLOB)), 0) + coalesce(length(CAST(NEW.suggestion AS BLOB)), 0)
-    + coalesce(length(CAST(NEW.html_anchor AS BLOB)), 0)
+    + coalesce(length(CAST(NEW.html_anchor AS BLOB)), 0) + coalesce(length(CAST(NEW.target AS BLOB)), 0)
     WHERE singleton = 1;
 END;
 CREATE TRIGGER IF NOT EXISTS review_submissions_size_insert AFTER INSERT ON review_submissions BEGIN

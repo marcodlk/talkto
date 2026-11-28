@@ -15,7 +15,7 @@ const versionColumns = `doc_id AS docId, number, markdown, site, bytes,
  request_key AS requestKey, input_hash AS inputHash, message_id AS messageId,
  created_at AS createdAt`;
 const placeColumns = `page, exact, prefix, suffix, start_offset AS start, end_offset AS end,
- html_anchor AS htmlAnchor`;
+ html_anchor AS htmlAnchor, target`;
 const annotationColumns = `id, doc_id AS docId, parent_id AS parentId,
  submission_id AS submissionId, version, created_version AS createdVersion, ${placeColumns}, body,
  suggestion, author_participant_id AS authorId, state, resolved_by_participant_id AS resolvedBy,
@@ -49,6 +49,17 @@ const toVersion = ({ markdown, site, ...row }: typeof versionRow.Type): Model.Ve
     : site !== null
       ? { ...row, content: { kind: "site", manifest: site } }
       : null;
+/** An element or region comment's own fields, as JSON in `target`; NULL on a comment on text. */
+const sha256 = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
+const StoredTarget = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("element"), element: RV.PageElement, sha256 }),
+  Schema.Struct({
+    kind: Schema.Literal("region"),
+    element: RV.PageElement,
+    box: RV.ImageBox,
+    sha256,
+  }),
+]);
 const place = {
   page: nullable(RV.FilePath),
   exact: nullable(Schema.String),
@@ -57,6 +68,7 @@ const place = {
   start: nullable(M.Count),
   end: nullable(M.Count),
   htmlAnchor: nullable(RV.HtmlAnchor),
+  target: nullable(Schema.fromJsonString(StoredTarget)),
 };
 type StoredPlace = { readonly [K in keyof typeof place]: (typeof place)[K]["Type"] };
 /** A stored place, when its quote columns are all set; the tables' checks keep them together. */
@@ -67,26 +79,52 @@ const placeOf = (row: StoredPlace): Model.Place | null =>
   row.start !== null &&
   row.end !== null
     ? {
-        anchor: {
-          exact: row.exact,
-          prefix: row.prefix,
-          suffix: row.suffix,
-          start: row.start,
-          end: row.end,
-        },
+        anchor:
+          row.target === null
+            ? {
+                kind: "text",
+                exact: row.exact,
+                prefix: row.prefix,
+                suffix: row.suffix,
+                start: row.start,
+                end: row.end,
+              }
+            : { ...row.target, exact: row.exact },
         page: row.page,
         htmlAnchor: row.htmlAnchor,
       }
     : null;
-const placeBindings = (value: Model.Place | null): ReadonlyArray<SqlStorageValue> => [
-  value?.page ?? null,
-  value?.anchor.exact ?? null,
-  value?.anchor.prefix ?? null,
-  value?.anchor.suffix ?? null,
-  value?.anchor.start ?? null,
-  value?.anchor.end ?? null,
-  value?.htmlAnchor ?? null,
-];
+const encodeTarget = Schema.encodeSync(Schema.fromJsonString(StoredTarget));
+/** The quote columns and `target` of an anchor: an element or region keeps empty context. */
+const anchorBindings = (anchor: Model.Anchor): ReadonlyArray<SqlStorageValue> =>
+  anchor.kind === "text"
+    ? [anchor.exact, anchor.prefix, anchor.suffix, anchor.start, anchor.end, null]
+    : [
+        anchor.exact,
+        "",
+        "",
+        0,
+        0,
+        encodeTarget(
+          anchor.kind === "element"
+            ? { kind: "element", element: anchor.element, sha256: anchor.sha256 }
+            : { kind: "region", element: anchor.element, box: anchor.box, sha256: anchor.sha256 },
+        ),
+      ];
+const placeBindings = (value: Model.Place | null): ReadonlyArray<SqlStorageValue> => {
+  const [exact, prefix, suffix, start, end, target] =
+    value === null ? [null, null, null, null, null, null] : anchorBindings(value.anchor);
+  return [
+    value?.page ?? null,
+    exact ?? null,
+    prefix ?? null,
+    suffix ?? null,
+    start ?? null,
+    end ?? null,
+    value?.htmlAnchor ?? null,
+    target ?? null,
+  ];
+};
 
 const annotationRow = Schema.Struct({
   id: RV.AnnotationId,
@@ -341,9 +379,9 @@ export const make = ({
     insertAnnotation: (row) =>
       run(
         `INSERT INTO review_annotations(id,doc_id,parent_id,submission_id,version,created_version,
-         page,exact,prefix,suffix,start_offset,end_offset,html_anchor,body,suggestion,
+         page,exact,prefix,suffix,start_offset,end_offset,html_anchor,target,body,suggestion,
          author_participant_id,state,resolved_by_participant_id,resolved_at,created_at)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           row.id,
           row.docId,
@@ -366,15 +404,11 @@ export const make = ({
         ? Effect.die("Only a thread has a state")
         : run(
             `UPDATE review_annotations SET version=?, exact=?, prefix=?, suffix=?, start_offset=?,
-             end_offset=?, state=?, resolved_by_participant_id=?, resolved_at=?
+             end_offset=?, target=?, state=?, resolved_by_participant_id=?, resolved_at=?
              WHERE id=? AND parent_id IS NULL`,
             [
               row.thread.version,
-              row.thread.anchor.exact,
-              row.thread.anchor.prefix,
-              row.thread.anchor.suffix,
-              row.thread.anchor.start,
-              row.thread.anchor.end,
+              ...anchorBindings(row.thread.anchor),
               row.thread.state,
               row.thread.resolvedBy,
               row.thread.resolvedAt,
@@ -404,8 +438,9 @@ export const make = ({
     insertDraft: (row) =>
       run(
         `INSERT INTO review_drafts(id,doc_id,author_participant_id,parent_id,version,page,exact,
-         prefix,suffix,start_offset,end_offset,html_anchor,body,suggestion,created_by_grant_id,
-         request_key,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         prefix,suffix,start_offset,end_offset,html_anchor,target,body,suggestion,
+         created_by_grant_id,request_key,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
           row.id,
           row.docId,

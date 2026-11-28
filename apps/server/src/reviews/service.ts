@@ -338,7 +338,7 @@ const summarize = (
 });
 const placeFields = (place: Model.Place) => ({
   ...present("page", place.page ?? undefined),
-  anchor: place.anchor,
+  anchor: Model.anchorOut(place.anchor),
   ...present("htmlAnchor", place.htmlAnchor ?? undefined),
 });
 /** Threads with their replies, oldest first; a reply follows its thread. */
@@ -421,16 +421,24 @@ const draftOf = (draft: Model.DraftRow, fit: Fit): RV.Draft => ({
 type Texts = ReadonlyMap<string, string>;
 /**
  * Carry an anchor to a version's content: in Markdown, to the Markdown; on a page, to the same
- * page's text. A change of format, or a page the version no longer has, makes it outdated.
+ * page's text, or for an element or a region to what the same page shows. A change of format, or a
+ * page the version no longer has, makes it outdated.
  */
 const carry = (place: Model.Place, content: Model.Content, texts: Texts): Anchors.Reanchored => {
+  const anchor = place.anchor;
   if (content.kind === "markdown")
-    return place.page === null
-      ? Anchors.reanchor(place.anchor, content.markdown)
+    return place.page === null && anchor.kind === "text"
+      ? Anchors.reanchor(anchor, content.markdown)
       : { kind: "outdated" };
   if (place.page === null) return { kind: "outdated" };
   const text = texts.get(place.page);
-  return text === undefined ? { kind: "outdated" } : Anchors.reanchor(place.anchor, text);
+  if (anchor.kind !== "text")
+    return Anchors.reanchorElement(anchor, {
+      path: place.page,
+      text,
+      files: new Map(content.manifest.files.map((file) => [file.path, file.sha256])),
+    });
+  return text === undefined ? { kind: "outdated" } : Anchors.reanchor(anchor, text);
 };
 /** What submitting does with a draft, given the review's current version and its page texts. */
 const fitOf = (draft: Model.DraftRow, current: Model.VersionRow, texts: Texts): Fit =>
@@ -452,13 +460,18 @@ const place = (
     readonly suffix?: string;
     readonly page?: RV.FilePath;
     readonly htmlAnchor?: RV.HtmlAnchor;
+    readonly target?: RV.CommentTarget;
   },
   lenient: boolean,
 ): Effect.Effect<Model.Place, E.InvalidInput> => {
   const refuse = (message: string) => Effect.fail(new E.InvalidInput({ message }));
   if (content.kind === "markdown") {
-    if (selector.page !== undefined || selector.htmlAnchor !== undefined)
-      return refuse(`Version ${version} is Markdown: leave out page and htmlAnchor.`);
+    if (
+      selector.page !== undefined ||
+      selector.htmlAnchor !== undefined ||
+      selector.target !== undefined
+    )
+      return refuse(`Version ${version} is Markdown: leave out page, htmlAnchor and target.`);
     const located = Anchors.locate(content.markdown, selector);
     if (located.kind === "missing")
       return refuse(
@@ -479,6 +492,27 @@ const place = (
       `Version ${version} has no page ${page}. Name one of its .html files as page (read_review lists them).`,
     );
   const quote = Site.normalizeQuote(selector.quote);
+  if (selector.target !== undefined) {
+    const target = selector.target;
+    const src = target.element.src;
+    const shown = Site.fileAt(content.manifest, src ?? page);
+    if (shown === null) return refuse(`Version ${version} has no file ${src}.`);
+    if (target.kind === "region" && (src === undefined || !shown.type.startsWith("image/")))
+      return refuse("A region comment is on a picture: give the picture's file as element.src.");
+    const elementText =
+      target.element.text === undefined ? "" : Site.normalizeQuote(target.element.text);
+    const element: RV.PageElement = {
+      selector: target.element.selector,
+      tag: target.element.tag,
+      ...present("text", elementText === "" ? undefined : elementText),
+      ...present("src", src),
+    };
+    const anchor: Model.Anchor =
+      target.kind === "element"
+        ? { kind: "element", exact: quote, element, sha256: shown.sha256 }
+        : { kind: "region", exact: quote, element, box: target.box, sha256: shown.sha256 };
+    return Effect.succeed({ anchor, page, htmlAnchor: selector.htmlAnchor ?? null });
+  }
   const located = Anchors.locate(text, {
     quote,
     ...present(
@@ -504,6 +538,7 @@ const place = (
     );
   return Effect.succeed({
     anchor: {
+      kind: "text",
       exact: quote,
       prefix: (selector.prefix ?? "").slice(-RV.contextLength),
       suffix: (selector.suffix ?? "").slice(0, RV.contextLength),

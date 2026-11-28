@@ -819,6 +819,118 @@ test("HTML comments anchor to a page and follow it to the next version, or becom
   assert.equal(markdown.data.outdated.length, 2);
 });
 
+test("comments on elements and picture regions are checked, stored, read and carried", async (t) => {
+  const s = await setup(t);
+  const chart = Buffer.concat([png, Buffer.from("chart v1")]);
+  const pictures = (chartBytes, diagramText) => ({
+    entry: "index.html",
+    files: [
+      {
+        path: "index.html",
+        text: page(
+          "Home",
+          `<h1>Session storage</h1><svg viewBox="0 0 100 40"><g id="db"><rect width="80" height="30"/><text>${diagramText}</text></g></svg><img src="img/map.png" alt="Map"><img src="img/chart.png" alt="Chart">`,
+        ),
+      },
+      { path: "style.css", text: "body { font-family: sans-serif; }" },
+      { path: "tabs.js", text: "" },
+      { path: "img/map.png", base64: png.toString("base64") },
+      { path: "img/chart.png", base64: chartBytes.toString("base64") },
+    ],
+  });
+  const id = (await s.publish({ markdown: undefined, site: pictures(chart, "Primary DB") })).data
+    .review.id;
+  const node = { kind: "element", element: { selector: "#db", tag: "g", text: " Primary  DB " } };
+  const map = {
+    kind: "element",
+    element: { selector: "img:nth-of-type(1)", tag: "img", src: "img/map.png" },
+  };
+  const box = { x: 0, y: 0, w: 1, h: 1, naturalWidth: 1, naturalHeight: 1 };
+  const region = {
+    kind: "region",
+    element: { selector: "img:nth-of-type(2)", tag: "img", src: "img/chart.png" },
+    box,
+  };
+  const on = (quote, target, body) =>
+    draft(s, s.alice, id, quote, body, { page: "index.html", target });
+  for (const [target, why] of [
+    [{ ...region, element: { ...region.element, src: undefined } }, "a region names its picture"],
+    [{ ...region, element: { ...region.element, src: "index.html" } }, "a region is on a picture"],
+    [{ ...region, box: { ...box, w: 2 } }, "the box stays inside the picture"],
+    [
+      { ...map, element: { ...map.element, src: "img/none.png" } },
+      "the picture is a file of the version",
+    ],
+    [{ ...node, element: { ...node.element, selector: "a\nb" } }, "a selector is one line"],
+    [{ ...node, element: { ...node.element, tag: "<script>" } }, "a tag is a tag name"],
+  ]) {
+    const refused = await on("Diagram node", target, "x");
+    assert.equal(refused.status, 400, why);
+  }
+  const drafted = [
+    await on("Diagram node · Primary DB", node, "Is this the writer?"),
+    await on("Image · map.png", map, "Label the regions."),
+    await on("Region 1 × 1 px of chart.png", region, "This spike?"),
+  ];
+  for (const item of drafted) assert.equal(item.status, 200, JSON.stringify(item.json));
+  assert.deepEqual(drafted[0].json.data.draft.anchor, {
+    kind: "element",
+    exact: "Diagram node · Primary DB",
+    element: { selector: "#db", tag: "g", text: "Primary DB" },
+  });
+  assert.deepEqual(drafted[2].json.data.draft.anchor.box, box);
+  assert.equal(drafted[2].json.data.draft.anchor.sha256, undefined, "the hash stays inside");
+  await submit(s, s.alice, id, "comment");
+  // Agents read each comment's label as its quote, with its kind and the element.
+  const read = (await s.call("read_review", { participantId: s.author, reviewId: id })).data;
+  assert.deepEqual(
+    read.annotations.map((item) => [item.anchor.kind, item.anchor.exact, item.page]),
+    [
+      ["element", "Diagram node · Primary DB", "index.html"],
+      ["element", "Image · map.png", "index.html"],
+      ["region", "Region 1 × 1 px of chart.png", "index.html"],
+    ],
+  );
+  assert.equal(read.annotations[2].anchor.element.src, "img/chart.png");
+  const [onNode, onMap, onRegion] = read.annotations.map((item) => item.id);
+
+  // Version 2 keeps the diagram's text and the map, and redraws the chart.
+  const revised = await s.call("revise_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    reviewId: id,
+    site: pictures(Buffer.concat([png, Buffer.from("chart v2")]), "Primary DB (writer)"),
+    note: "New chart",
+  });
+  assert.deepEqual(
+    revised.data.carried.map((item) => item.annotationId).sort(),
+    [onNode, onMap].sort(),
+  );
+  assert.deepEqual(revised.data.outdated, [
+    { annotationId: onRegion, quote: "Region 1 × 1 px of chart.png" },
+  ]);
+  // Version 3 drops the diagram's words and the map: both go outdated.
+  const third = await s.call("revise_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    reviewId: id,
+    site: {
+      entry: "index.html",
+      files: [
+        {
+          path: "index.html",
+          text: page("Home", '<h1>Session storage</h1><svg><g id="db"></g></svg>'),
+        },
+      ],
+    },
+    note: "No pictures",
+  });
+  assert.deepEqual(
+    third.data.outdated.map((item) => item.annotationId).sort(),
+    [onNode, onMap].sort(),
+  );
+});
+
 test("without a file store, HTML reviews are refused and Markdown still works", async (t) => {
   const s = await setup(t, { reviewFiles: false });
   const refused = await s.publish({ markdown: undefined, site: site() }, true);

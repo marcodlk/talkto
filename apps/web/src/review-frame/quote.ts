@@ -1,9 +1,14 @@
+import type * as RV from "@talkto/api/reviews";
+
 /*
   Quotes between the page and the server. Comments anchor to the Markdown source (the server's
   reviews/anchors.ts); the page shows rendered text. A new comment sends the rendered selection
   with the text around it, and the server finds it in the Markdown. An existing comment's quote is
   Markdown, so the page strips its inline syntax to find it among the rendered words.
 */
+
+/** Where an anchor starts in its text: an element or a picture's region sits at the start. */
+export const startOf = (anchor: RV.Anchor) => (anchor.kind === "text" ? anchor.start : 0);
 
 /** How much text around a selection tells repeated quotes apart (RV.contextLength). */
 export const contextLength = 32;

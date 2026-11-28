@@ -138,6 +138,47 @@ test("a repeated quote is carried only where its context clearly agrees", () => 
   assert.deepEqual(Anchors.reanchor(anchor, `${once}${quote}${filler}`), { kind: "outdated" });
 });
 
+test("an element carries while its page shows its text; a picture or region while its bytes stay", () => {
+  const a = "a".repeat(64);
+  const b = "b".repeat(64);
+  const facts = (text, files) => ({ path: "index.html", text, files: new Map(files) });
+  const node = {
+    kind: "element",
+    exact: "Node",
+    element: { selector: "#db", tag: "g", text: "Primary DB" },
+    sha256: a,
+  };
+  assert.equal(Anchors.reanchorElement(node, facts("The Primary DB (writer)", [])).kind, "carried");
+  assert.equal(Anchors.reanchorElement(node, facts("Replica", [])).kind, "outdated");
+  assert.equal(Anchors.reanchorElement(node, facts(undefined, [])).kind, "outdated", "page gone");
+  const picture = {
+    kind: "element",
+    exact: "Map",
+    element: { selector: "img", tag: "img", src: "map.png" },
+    sha256: a,
+  };
+  assert.equal(Anchors.reanchorElement(picture, facts("", [["map.png", a]])).kind, "carried");
+  assert.equal(Anchors.reanchorElement(picture, facts("", [["map.png", b]])).kind, "outdated");
+  const region = {
+    ...picture,
+    kind: "region",
+    box: { x: 0, y: 0, w: 1, h: 1, naturalWidth: 2, naturalHeight: 2 },
+  };
+  assert.deepEqual(Anchors.reanchorElement(region, facts("", [["map.png", a]])), {
+    kind: "carried",
+    anchor: region,
+  });
+  assert.equal(Anchors.reanchorElement(region, facts("", [])).kind, "outdated", "picture gone");
+  const rule = {
+    kind: "element",
+    exact: "Rule",
+    element: { selector: "hr", tag: "hr" },
+    sha256: a,
+  };
+  assert.equal(Anchors.reanchorElement(rule, facts("", [["index.html", a]])).kind, "carried");
+  assert.equal(Anchors.reanchorElement(rule, facts("", [["index.html", b]])).kind, "outdated");
+});
+
 test("a comment-only submission keeps the status it found and is no request for changes", () => {
   assert.equal(Status.next("in_review", { kind: "comment" }), "in_review");
   assert.equal(Status.next("changes_requested", { kind: "comment" }), "changes_requested");

@@ -1,4 +1,5 @@
 import type * as RV from "@talkto/api/reviews";
+import type * as Model from "./model.js";
 
 /**
  * Where review comments sit in a document, after the W3C TextQuoteSelector: the exact text of one
@@ -17,7 +18,8 @@ export const confidentContext = 8;
 const tolerantLimit = 2_000;
 
 /** The anchor of `body[start, end)`. */
-export const anchorAt = (body: string, start: number, end: number): RV.Anchor => ({
+export const anchorAt = (body: string, start: number, end: number): RV.TextAnchor => ({
+  kind: "text",
   exact: body.slice(start, end),
   prefix: body.slice(Math.max(0, start - contextLength), start),
   suffix: body.slice(end, end + contextLength),
@@ -107,7 +109,7 @@ const best = <P extends { readonly start: number; readonly end: number }>(
 
 /** Where a new comment's quote sits in a version, or why it cannot be placed. */
 export type Located =
-  | { readonly kind: "found"; readonly anchor: RV.Anchor }
+  | { readonly kind: "found"; readonly anchor: RV.TextAnchor }
   | { readonly kind: "missing" }
   | { readonly kind: "ambiguous"; readonly count: number };
 
@@ -135,8 +137,8 @@ export const locate = (
 };
 
 /** What a new version does to one open thread. */
-export type Reanchored =
-  | { readonly kind: "carried"; readonly anchor: RV.Anchor }
+export type Reanchored<A extends Model.Anchor = Model.Anchor> =
+  | { readonly kind: "carried"; readonly anchor: A }
   | { readonly kind: "outdated" };
 
 /**
@@ -144,7 +146,7 @@ export type Reanchored =
  * when it appears more than once, its stored prefix and suffix must pick one place with at least
  * `confidentContext` matching characters and more than any other place. Anything else is outdated.
  */
-export const reanchor = (anchor: RV.Anchor, body: string): Reanchored => {
+export const reanchor = (anchor: RV.TextAnchor, body: string): Reanchored<RV.TextAnchor> => {
   const places = occurrences(body, anchor.exact);
   const [only] = places;
   if (places.length === 1 && only !== undefined)
@@ -158,3 +160,29 @@ export const reanchor = (anchor: RV.Anchor, body: string): Reanchored => {
     ? { kind: "outdated" }
     : { kind: "carried", anchor: anchorAt(body, chosen.start, chosen.end) };
 };
+
+/** What a new version shows on the page a comment is on: its text and its files' SHA-256 by path. */
+export interface PageFacts {
+  readonly path: string;
+  /** The page's text, or undefined when the version has no such page. */
+  readonly text: string | undefined;
+  readonly files: ReadonlyMap<string, string>;
+}
+/**
+ * Carry a comment on an element or a picture's region to a new version's same page. An element
+ * that shows text carries while the page still shows that text. A region, and an element without
+ * text, carries while the file it shows (its picture, or else the page itself) is unchanged, byte
+ * for byte: a box drawn on one picture means nothing on another. Anything else is outdated.
+ */
+export const reanchorElement = (
+  anchor: Model.ElementAnchor | Model.RegionAnchor,
+  page: PageFacts,
+): Reanchored => {
+  if (page.text === undefined) return { kind: "outdated" };
+  const text = anchor.kind === "element" ? anchor.element.text : undefined;
+  if (text !== undefined) return page.text.includes(text) ? carried(anchor) : { kind: "outdated" };
+  return page.files.get(anchor.element.src ?? page.path) === anchor.sha256
+    ? carried(anchor)
+    : { kind: "outdated" };
+};
+const carried = (anchor: Model.Anchor): Reanchored => ({ kind: "carried", anchor });

@@ -77,9 +77,34 @@ export const VersionInfoRow = Schema.Struct({
 /** Parsed version details. */
 export interface VersionInfoRow extends Schema.Schema.Type<typeof VersionInfoRow> {}
 
-/** Where a comment sits: its quote and, on an HTML version, its page and the viewer's record. */
+/**
+ * A comment on an element or a picture's region as stored: with the SHA-256 of the file it showed
+ * when it was made (its picture, or else its page), which decides whether it carries to a new
+ * version (anchors.ts `reanchorElement`). Readers never see the hash.
+ */
+export interface ElementAnchor extends RV.ElementAnchor {
+  readonly sha256: string;
+}
+export interface RegionAnchor extends RV.RegionAnchor {
+  readonly sha256: string;
+}
+/** Where a stored comment sits: on text, on an element, or on a region of a picture. */
+export type Anchor = RV.TextAnchor | ElementAnchor | RegionAnchor;
+/** An anchor as readers see it. */
+export const anchorOut = (anchor: Anchor): RV.Anchor => {
+  switch (anchor.kind) {
+    case "text":
+      return anchor;
+    case "element":
+      return { kind: "element", exact: anchor.exact, element: anchor.element };
+    case "region":
+      return { kind: "region", exact: anchor.exact, element: anchor.element, box: anchor.box };
+  }
+};
+
+/** Where a comment sits: its anchor and, on an HTML version, its page and the viewer's record. */
 export interface Place {
-  readonly anchor: RV.Anchor;
+  readonly anchor: Anchor;
   readonly page: RV.FilePath | null;
   readonly htmlAnchor: RV.HtmlAnchor | null;
 }

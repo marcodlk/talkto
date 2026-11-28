@@ -8,7 +8,7 @@ import { AnnotationType, type Annotation } from "@plannotator/ui/types";
 import { ApiError } from "../api.js";
 import { reviewApi, type Detail, type NewComment } from "./api.js";
 import { TaskLine } from "./task-line.js";
-import { rendered, sameQuote, selectionIn, type Selected } from "./quote.js";
+import { rendered, sameQuote, selectionIn, startOf, type Selected } from "./quote.js";
 import { Divider, usePaneWidth } from "./pane.js";
 import { isPage } from "./links.js";
 
@@ -160,7 +160,7 @@ export function ReviewFrame({
     .filter((thread) => thread.state === filter && onPage(thread))
     // A copy, sorted: Array.prototype.toSorted is newer than the browsers TalkTo supports.
     .slice()
-    .sort((a, b) => (a.page ?? "").localeCompare(b.page ?? "") || a.anchor.start - b.anchor.start);
+    .sort((a, b) => (a.page ?? "").localeCompare(b.page ?? "") || startOf(a.anchor) - startOf(b.anchor));
   const drafts = data.drafts;
   const commentDrafts = drafts.filter((item) => item.kind === "comment");
   const listedDrafts = commentDrafts.filter(onPage);
@@ -520,7 +520,7 @@ function Document({
     id,
     // The block the quote starts in, so a quote that appears in several blocks is drawn where
     // it was made; the viewer finds the words inside that block.
-    blockId: blockAt(blocks, markdown, anchor.start),
+    blockId: blockAt(blocks, markdown, startOf(anchor)),
     startOffset: 0,
     endOffset: 0,
     type: AnnotationType.COMMENT,
