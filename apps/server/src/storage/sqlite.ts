@@ -51,6 +51,7 @@ import memoryExtension from "../migrations/memory-repository.sql";
 import invitedExtension from "../migrations/invited.sql";
 import joinNoticesExtension from "../migrations/join-notices.sql";
 import reviewsExtension from "../migrations/reviews.sql";
+import taskReviewsExtension from "../migrations/task-reviews.sql";
 import * as Board from "./board.js";
 import * as Memory from "./memory.js";
 import * as Reviews from "./reviews.js";
@@ -93,6 +94,8 @@ const extensions: ReadonlyArray<string> = [
   joinNoticesExtension,
   // Document reviews: no foreign keys to participants or messages, triggers on its own tables only.
   reviewsExtension,
+  // A task's approving review: its cleanup trigger on tasks touches only task_reviews.
+  taskReviewsExtension,
 ];
 
 const epoch = (timestamp: M.Timestamp): number =>

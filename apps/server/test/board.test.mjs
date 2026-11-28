@@ -157,6 +157,7 @@ test("1: board tables are added once, keep schema version 11, and an older serve
     "task_requests",
     "task_result_files",
     "task_results",
+    "task_reviews",
     "tasks",
   ]);
   // A restart runs board.sql again: nothing changes.

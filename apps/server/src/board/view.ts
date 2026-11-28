@@ -3,6 +3,7 @@ import type * as M from "@talkto/api/models";
 import * as T from "@talkto/api/tasks";
 import type * as Store from "../persistence.js";
 import * as Model from "./model.js";
+import * as Approvals from "./approvals.js";
 import { present } from "../present.js";
 
 /**
@@ -120,6 +121,7 @@ export const task = (
   needs: ReadonlyArray<T.TaskId>,
   result?: Model.Result,
   now = 0,
+  review?: Model.LinkedReview,
 ): T.Task => ({
   id: row.id,
   number: row.number,
@@ -133,6 +135,7 @@ export const task = (
   ...optional("claim", claimOf(row)),
   ...optional("block", blockOf(row)),
   ...optional("decision", decisionOf(row)),
+  ...optional("review", review === undefined ? null : Approvals.taskReview(place, review, row)),
   ...optional("outcome", outcomeOf(row, result, now)),
   attempts: row.attempts,
   maxAttempts: row.maxAttempts,
@@ -143,7 +146,7 @@ export const task = (
   revision: row.revision,
 });
 
-/** Several tasks, with their labels, needs and results read in four statements. */
+/** Several tasks, with their labels, needs, results and reviews read in five statements. */
 export const tasks = Effect.fn("BoardView.tasks")(function* (
   tx: Store.Session,
   place: Place,
@@ -154,6 +157,7 @@ export const tasks = Effect.fn("BoardView.tasks")(function* (
   const labels = yield* tx.board.labels(ids);
   const needs = yield* tx.board.needs(ids);
   const results = yield* currentResults(tx, rows);
+  const reviews = yield* tx.board.linkedReviews(ids);
   return rows.map((row) =>
     task(
       place,
@@ -162,6 +166,7 @@ export const tasks = Effect.fn("BoardView.tasks")(function* (
       needs.get(row.id) ?? [],
       resultOf(results, row),
       now,
+      reviews.get(row.id),
     ),
   );
 });
@@ -221,6 +226,7 @@ export const boardRow = (
   now: number,
   workers: Model.Workers = { finishedBy: null, holders: [] },
   result?: Model.Result,
+  review?: Model.LinkedReview,
 ): T.BoardRow => {
   const finishedBy = Model.isFinal(row.state) ? workers.finishedBy : null;
   const current = row.state === "claimed" ? row.claimerId : finishedBy;
@@ -248,6 +254,17 @@ export const boardRow = (
     ...optional("earlierHolderIds", earlier.length === 0 ? null : earlier),
     ...optional("resultFiles", countOf(result?.files)),
     ...optional("resultLinks", countOf(result?.links)),
+    ...optional(
+      "review",
+      review === undefined
+        ? null
+        : {
+            id: review.link.reviewId,
+            title: review.title,
+            status: review.status,
+            approval: Approvals.approval(review.link, row),
+          },
+    ),
   };
 };
 /** Board rows with their first labels. */
@@ -260,8 +277,16 @@ export const boardRows = Effect.fn("BoardView.boardRows")(function* (
   const labels = yield* tx.board.labels(ids);
   const workers = yield* tx.board.workers(ids);
   const results = yield* currentResults(tx, rows);
+  const reviews = yield* tx.board.linkedReviews(ids);
   return rows.map((row) =>
-    boardRow(row, labels.get(row.id) ?? [], now, workers.get(row.id), resultOf(results, row)),
+    boardRow(
+      row,
+      labels.get(row.id) ?? [],
+      now,
+      workers.get(row.id),
+      resultOf(results, row),
+      reviews.get(row.id),
+    ),
   );
 });
 

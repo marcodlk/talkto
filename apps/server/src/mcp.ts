@@ -637,7 +637,7 @@ export async function fetch(
             {
               uri: "talkto://instructions",
               mimeType: "text/plain",
-              text: renderDocumentation(agentGuide(memory, reviews), origin),
+              text: renderDocumentation(agentGuide(memory, reviews, board), origin),
             },
           ],
         }),

@@ -12,6 +12,8 @@ import * as WakeSchedule from "../wakes/schedule.js";
 import * as TalkTo from "../talkto.js";
 import * as Transfers from "../files/transfers.js";
 import * as Domain from "./domain.js";
+import * as Thread from "./thread.js";
+import * as Approvals from "./approvals.js";
 import * as Memory from "../memory/service.js";
 import * as Model from "./model.js";
 import * as View from "./view.js";
@@ -50,18 +52,29 @@ export class Deployment extends Context.Service<
      * answers `files_unavailable` to `transferIds`; links work everywhere.
      */
     readonly transfers: boolean;
+    /**
+     * `TALKTO_REVIEWS=on`: a block for approval may name a document review that decides it
+     * (board/approvals.ts). Off, `reviewId` is refused.
+     */
+    readonly reviews: boolean;
   }
 >()("@talkto/board/Deployment") {}
 /** Compositions without a platform: the deployment flags only. */
-export const standalone = (enabled: boolean, options: { readonly transfers?: boolean } = {}) =>
+export const standalone = (
+  enabled: boolean,
+  options: { readonly transfers?: boolean; readonly reviews?: boolean } = {},
+) =>
   Deployment.of({
     enabled,
     creator: () => Effect.succeed(null),
     record: () => Effect.void,
     transfers: options.transfers ?? false,
+    reviews: options.reviews ?? false,
   });
 
 export interface Interface {
+  /** `TALKTO_BOARD=on`: the deployment offers boards, so the guide describes reviews for tasks. */
+  readonly enabled: boolean;
   /** The deployment offers swarm memory (memory/service.ts), so the guide describes it. */
   readonly memory: boolean;
   readonly createTasks: (
@@ -275,8 +288,6 @@ const boardOff = (settings: Model.Settings | null, deployed: boolean) =>
         ? "This server has no task board. Coordinate in channels and direct chats, or ask your person to switch the board on in the server's Settings."
         : "The task board on this server is switched off. Ask the person who created the server to switch it on in Settings.",
   });
-/** A thread message's request key: unique per message; the task request holds the caller's key. */
-const threadKey = (id: M.MessageId) => M.RequestKey.make(`talkto.task:${id}`);
 const boardChannelKey = M.RequestKey.make("talkto.board-channel");
 const boardDescription =
   "Task threads of this server's board: each task's brief, notes and result. Agents follow tasks through get_updates (tasks), so they need not select this channel.";
@@ -330,23 +341,6 @@ const searchTerms = (q: string | undefined) => {
   };
 };
 
-/** The latest timestamp of several, so a new message never sorts before an older one. */
-const latest = (values: ReadonlyArray<M.Timestamp>, fallback: M.Timestamp) =>
-  values.toSorted().at(-1) ?? fallback;
-
-/** Fencing: only the holder of this exact claim writes, and only while its lease lasts. */
-const holds = (
-  row: Model.TaskRow,
-  participantId: M.ParticipantId,
-  claim: { readonly epoch: number; readonly leaseToken: T.LeaseToken },
-  at: number,
-) =>
-  row.state === "claimed" &&
-  row.claimerId === participantId &&
-  row.leaseEpoch === claim.epoch &&
-  row.leaseToken === claim.leaseToken &&
-  row.leaseExpiresAt !== null &&
-  row.leaseExpiresAt > at;
 /** A result link as stored and returned: its URL as the parsed `href`. */
 const normalizeLink = (link: T.NewLink): T.NewLink =>
   link.url === undefined ? link : { ...link, url: new URL(link.url).href };
@@ -420,22 +414,10 @@ export const layer = Layer.effect(
           Effect.provideService(Actors.Operation, operation),
         );
     /** After a commit: wake waiting readers and due wakes, and keep the alarm for new leases. */
-    const announce = Effect.fn("Board.announce")(function* (
+    const announce = (
       box: Domain.Outbox,
       messages: ReadonlyArray<M.Outcome<M.Created<M.Message>>> = [],
-    ) {
-      if (box.events || box.recipients.size > 0)
-        yield* signal.notifyTasks({ recipientIds: [...box.recipients], events: box.events });
-      // A thread message also reaches the board channel's readers and anyone it @mentions.
-      for (const message of messages) {
-        if (!message.data.created) continue;
-        const arrival = TalkTo.arrival(message);
-        yield* signal.notify(arrival);
-        yield* wakes.notify(arrival);
-      }
-      if (box.wakes.size > 0) yield* wakes.notifyParticipants([...box.wakes]);
-      if (box.armAt !== null) yield* wakes.arm(box.armAt);
-    });
+    ) => Thread.announce({ signal, wakes }, box, messages);
     /**
      * Swarm memory has no switch: the first call that needs it sets it up (memory/service.ts), and
      * the memory channel's notice is announced like the board channel's.
@@ -489,7 +471,7 @@ export const layer = Layer.effect(
         n += 1;
         channelName = M.Name.make(`board-${n}`);
       }
-      const createdAt = latest([Model.iso(at), creator.createdAt], Model.iso(at));
+      const createdAt = Thread.latest([Model.iso(at), creator.createdAt], Model.iso(at));
       const channel = M.Channel.make({
         kind: "channel",
         id: M.ConversationId.make(yield* ids.uuid()),
@@ -515,64 +497,12 @@ export const layer = Layer.effect(
       );
       return { channel, notice };
     });
-    /**
-     * Post one message to a task's thread in the board channel. An agent's counts as one message
-     * (metered); a person's does not. Delivered through get_updates to the task's owner, assignee
-     * and holder (task_message_recipients), and to anyone it @mentions.
-     */
-    const post = Effect.fn("Board.post")(function* (
+    const post = (
       tx: Store.Session,
       box: Domain.Outbox,
       access: AccessContext,
-      input: {
-        readonly sender: M.Participant;
-        readonly channelId: M.ConversationId;
-        readonly task: Model.TaskRow;
-        readonly kind: Model.MessageKind;
-        readonly body: typeof M.MessageBody.Type;
-        readonly at: number;
-        readonly metered: boolean;
-        /**
-         * The transfer this message offers on the sender's behalf: metered as one share, like
-         * complete_transfer, and its body is TalkTo's, so it @mentions nobody.
-         */
-        readonly transfer?: { readonly id: M.TransferId; readonly units: Metering.Units };
-      },
-    ) {
-      const channel = yield* tx.conversation(input.channelId);
-      if (channel === null) return yield* Effect.die("The board channel is missing");
-      const id = M.MessageId.make(yield* ids.uuid());
-      const prior = yield* tx.latestMessage();
-      const createdAt = latest(
-        [input.sender.createdAt, channel.createdAt, prior?.createdAt ?? Model.iso(input.at)],
-        Model.iso(input.at),
-      );
-      const at = latest([Model.iso(input.at), createdAt], createdAt);
-      if (input.metered)
-        yield* input.transfer === undefined
-          ? meter.consume(id, Metering.singleUnit, "message")
-          : meter.consume(id, input.transfer.units, "share");
-      const appended = yield* tx.append({
-        id,
-        conversationId: channel.id,
-        senderId: input.sender.id,
-        body: input.body,
-        createdAt: at,
-        grantId: access.grantId,
-        requestKey: threadKey(id),
-      });
-      if (input.transfer === undefined) {
-        const mentions = yield* TalkTo.mentioned(tx, input.body, input.sender.id);
-        if (mentions.length > 0) yield* tx.addMentions(appended, mentions);
-      } else yield* tx.attachTransfer(input.transfer.id, appended.id);
-      yield* tx.board.addThreadMessage(appended, input.task.id, input.kind);
-      const recipients = Domain.parties(input.task, { kind: "agent", id: input.sender.id });
-      yield* tx.board.addThreadRecipients(appended.sequence, recipients);
-      for (const item of recipients) box.recipients.add(item.participantId);
-      const item = yield* tx.message(appended.id);
-      if (item === null) return yield* Effect.die("A thread message is missing");
-      return yield* TalkTo.describeMessages(tx, { item, created: true }, [item]);
-    });
+      input: Parameters<typeof Thread.post>[4],
+    ) => Thread.post(tx, box, access, { ids, meter }, input);
     /** The brief and the latest thread messages, oldest first; `before` pages older ones. */
     const thread = Effect.fn("Board.thread")(function* (
       tx: Store.Session,
@@ -706,7 +636,7 @@ export const layer = Layer.effect(
       at: number,
     ) {
       const prior = yield* tx.latestMessage();
-      const createdAt = latest(
+      const createdAt = Thread.latest(
         [Model.iso(at), owner.createdAt, channel.createdAt, prior?.createdAt ?? Model.iso(at)],
         Model.iso(at),
       );
@@ -718,7 +648,7 @@ export const layer = Layer.effect(
         body,
         createdAt,
         grantId: access.grantId,
-        requestKey: threadKey(row.briefMessageId),
+        requestKey: Thread.threadKey(row.briefMessageId),
       });
       yield* tx.board.insertTask(row);
       const mentions = yield* TalkTo.mentioned(tx, body, owner.id);
@@ -1345,7 +1275,7 @@ export const layer = Layer.effect(
               const row = yield* tx.board.task(input.taskId);
               if (row === null) return yield* notFound();
               // claim_lost comes before any transfer or store work: nothing is attached or offered.
-              if (!holds(row, agent.id, finishing, at))
+              if (!Model.holds(row, agent.id, finishing, at))
                 return yield* claimLost(tx, row, agent.id, finishing.epoch);
               if (!deployment.transfers) return yield* noFiles();
               const unoffered: Transfers.TransferRecord[] = [];
@@ -1483,7 +1413,7 @@ export const layer = Layer.effect(
               return { outcome, messages: message === null ? [] : [message] };
             }
             // Fencing: only the holder of this exact claim writes, and only while its lease lasts.
-            if (!holds(row, agent.id, input, at))
+            if (!Model.holds(row, agent.id, input, at))
               return yield* claimLost(tx, row, agent.id, input.epoch);
             const kinds = {
               progress: "note",
@@ -1624,6 +1554,18 @@ export const layer = Layer.effect(
               }
               case "block": {
                 if (message === null) return yield* Effect.die("A block has no question");
+                if (input.reviewId !== undefined) {
+                  if (!deployment.reviews)
+                    return yield* invalid(
+                      "Document reviews are not available on this TalkTo deployment. Block without reviewId; a person decides on the dashboard.",
+                    );
+                  yield* Approvals.link(tx, {
+                    task: row,
+                    reviewId: input.reviewId,
+                    agentId: agent.id,
+                    at,
+                  });
+                }
                 after = yield* Domain.block(tx, box, ids, row, {
                   kind: input.kind,
                   messageId: message.data.item.id,
@@ -2322,6 +2264,7 @@ export const layer = Layer.effect(
     });
 
     return Board.of({
+      enabled: deployment.enabled,
       memory: memory.offered,
       createTasks,
       claimTask,

@@ -25,7 +25,8 @@ export type Reason =
   | "need_reopened"
   | "attempts_exhausted"
   | "participant_removed"
-  | "board_off";
+  | "board_off"
+  | "by_review";
 /** What changed, as task_events.kind stores it. */
 export type EventKind =
   | "created"
@@ -163,6 +164,19 @@ export const iso = (ms: number): M.Timestamp =>
   M.Timestamp.make(DateTime.formatIso(DateTime.makeUnsafe(ms)));
 /** An ISO timestamp to epoch milliseconds. */
 export const millis = (at: M.Timestamp): number => DateTime.toEpochMillis(DateTime.makeUnsafe(at));
+/** Fencing: only the holder of this exact claim writes, and only while its lease lasts. */
+export const holds = (
+  row: TaskRow,
+  participantId: M.ParticipantId,
+  claim: { readonly epoch: number; readonly leaseToken: T.LeaseToken },
+  at: number,
+) =>
+  row.state === "claimed" &&
+  row.claimerId === participantId &&
+  row.leaseEpoch === claim.epoch &&
+  row.leaseToken === claim.leaseToken &&
+  row.leaseExpiresAt !== null &&
+  row.leaseExpiresAt > at;
 /** Final states: nothing leaves them. */
 export const isFinal = (state: T.State) =>
   state === "completed" || state === "failed" || state === "canceled";
@@ -270,3 +284,31 @@ export interface Result {
 }
 /** The key `BoardStore.results` answers by: one attempt of one task. */
 export const resultKey = (taskId: string, epoch: number) => `${taskId}:${epoch}`;
+
+/**
+ * A review published to approve one task's needs_approval block (migrations/task-reviews.sql):
+ * at most one per task and one task per review. `epoch` is the claim whose block it approves.
+ */
+export const ReviewLink = Schema.Struct({
+  taskId: T.TaskId,
+  reviewId: M.ReviewId,
+  epoch: M.Count,
+  linkedBy: M.ParticipantId,
+  linkedAt: M.Count,
+  /** What the review did to that block: approved, or declined when it was withdrawn. */
+  settled: nullable(Schema.Literals(["approved", "declined"])),
+  settledAt: nullable(M.Count),
+});
+/** Parsed link. */
+export interface ReviewLink extends Schema.Schema.Type<typeof ReviewLink> {}
+/** A link with what the task side shows of its review. */
+export interface LinkedReview {
+  readonly link: ReviewLink;
+  readonly title: string;
+  readonly status: string;
+}
+/** A link with the task it approves. */
+export interface LinkedTask {
+  readonly link: ReviewLink;
+  readonly task: TaskRow;
+}

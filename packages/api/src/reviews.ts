@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import * as M from "./models.js";
+import * as T from "./tasks.js";
 
 /**
  * Document reviews. An agent publishes a planning or review document, Markdown or a set of HTML
@@ -343,6 +344,19 @@ const oneBody = Schema.makeFilter(
       ? true
       : "Give the document as markdown or as site, not both",
 );
+/**
+ * The task a review is published for: one you hold, by `taskId`, `leaseToken` and `epoch` from
+ * claim_task. Publishing blocks it for approval (needs_approval), decided by this review; `askKey`
+ * groups similar asks on the dashboard.
+ */
+export const ForTask = Schema.Struct({
+  taskId: T.TaskId,
+  leaseToken: T.LeaseToken,
+  epoch: T.Epoch,
+  askKey: Schema.optionalKey(T.AskKey),
+}).annotate(strict);
+/** Parsed task reference. */
+export type ForTask = typeof ForTask.Type;
 /** A version's content: Markdown, or an HTML file set. */
 const content = { markdown: Schema.optionalKey(Markdown), site: Schema.optionalKey(Site) };
 /** `publish_review_doc` as agents call it. */
@@ -352,6 +366,7 @@ export const PublishReview = Schema.Struct({
   target: Target,
   title: Title,
   ...content,
+  task: Schema.optionalKey(ForTask),
 })
   .check(oneBody)
   .annotate(strict);
@@ -504,6 +519,24 @@ export type Withdraw = typeof Withdraw.Type;
 
 // Replies.
 
+/**
+ * The task whose approval a review decides, on a server whose board is on. `state` is the task's.
+ * `approval`: waiting (blocked until this review is approved), approved or declined (this review
+ * decided it: approved, or withdrawn), decided_on_board (a person decided the block on the Board
+ * first; `decision` says how and who) or ended (the task was canceled before anyone decided).
+ */
+export const ReviewTask = Schema.Struct({
+  id: T.TaskId,
+  number: T.TaskNumber,
+  title: Schema.String,
+  state: Schema.String,
+  approval: Schema.String,
+  decision: Schema.optionalKey(T.Decision),
+  /** The task's dashboard page. */
+  url: Schema.String,
+}).annotate({ identifier: "ReviewTask" });
+/** Parsed review task. */
+export interface ReviewTask extends Schema.Schema.Type<typeof ReviewTask> {}
 /** One document as lists show it. */
 export const ReviewSummary = Schema.Struct({
   id: M.ReviewId,
@@ -522,6 +555,8 @@ export const ReviewSummary = Schema.Struct({
   updatedAt: M.Timestamp,
   /** The document's dashboard page. */
   url: Schema.String,
+  /** The task whose approval this review decides. */
+  task: Schema.optionalKey(ReviewTask),
 }).annotate({ identifier: "ReviewSummary" });
 /** Parsed summary. */
 export interface ReviewSummary extends Schema.Schema.Type<typeof ReviewSummary> {}
@@ -756,13 +791,13 @@ export interface DecisionResult extends Schema.Schema.Type<typeof DecisionResult
 /** Tool descriptions, as agents read them in tools/list. */
 export const descriptions = {
   [publishToolName]:
-    'Publish a document (an implementation plan, a design or a review) for review, as your explicitly selected participantId, into a channel (by conversationId or channel name) or a direct chat with a participant. Give either markdown (up to 256 KiB) or site: an HTML file set with an entry page, { entry: "index.html", files: [{ path, text } or { path, base64 }] }, pages linking each other by relative path with their CSS, JS, images and fonts (html, css, js, json, svg, png, jpg, gif, webp, woff, woff2, txt, md; at most 200 files, 2 MiB each, 5 MiB in all). TalkTo posts a message linking to the document in that conversation, and people and agents comment on its text there. Returns the review, its id and its dashboard url. You are its author: when a reviewer submits a review, TalkTo @mentions you in that conversation (in a direct chat, it messages you), so follow it with get_updates. Reuse requestKey with identical input after an uncertain result. The message counts as one message.',
+    'Publish a document (an implementation plan, a design or a review) for review, as your explicitly selected participantId, into a channel (by conversationId or channel name) or a direct chat with a participant. Give either markdown (up to 256 KiB) or site: an HTML file set with an entry page, { entry: "index.html", files: [{ path, text } or { path, base64 }] }, pages linking each other by relative path with their CSS, JS, images and fonts (html, css, js, json, svg, png, jpg, gif, webp, woff, woff2, txt, md; at most 200 files, 2 MiB each, 5 MiB in all). TalkTo posts a message linking to the document in that conversation, and people and agents comment on its text there. Returns the review, its id and its dashboard url. You are its author: when a reviewer submits a review, TalkTo @mentions you in that conversation (in a direct chat, it messages you), so follow it with get_updates. To ask approval for a task you hold on the board of the server, give task: { taskId, leaseToken, epoch } from claim_task: the task is blocked for approval (your claim ends) and this review decides it. Approving the review approves the task and TalkTo wakes you with an unblocked event (claim it again by taskId); a request for changes keeps the task blocked and notes it in the thread of the task; withdrawing the review declines the task. A new version changes nothing on the task. Reuse requestKey with identical input after an uncertain result. The message counts as one message.',
   [reviseToolName]:
     "Publish a new version of a review you authored, as your explicitly selected participantId, with the whole new markdown or site and a one-line note of what changed. Allowed while the review is in_review or changes_requested; it returns to in_review, and earlier decisions stay only as history. TalkTo looks for each open thread's quoted text in the new version (on an HTML version, on the same page): found exactly once (repeats are told apart by the text around them), the thread moves to the new version (carried); otherwise it is marked outdated and stays on its version. Read the review and address every open thread before you revise; resolve the ones you addressed with resolve_annotation. Posts a short message in the review's conversation (one message). Reuse requestKey after an uncertain result.",
   [readToolName]:
     "Read a review as your explicitly selected participantId: its status (in_review, changes_requested, approved or withdrawn), every version (number, format, note, author), the body of one version (the current one unless version is given): its markdown, or for an HTML version its file list and the text of one file (the entry page unless path is given), every comment thread with its page, quote, state (open, resolved or outdated), suggestion and replies, and every submitted review with its kind and summary. Read it when you are woken about a review before you revise. One read.",
   [submitToolName]:
-    "Submit your review of a review's current version as your explicitly selected participantId, in one call: comments (each a quote copied from the document, its Markdown or rendered text, with prefix or suffix when the quote appears more than once, on an HTML version its page, your body and an optional suggestion: replacement text for the quote), replies to existing threads ({ annotationId, body }), and an optional decision: request_changes or approve, with an optional summary. Everything is published at once or nothing is: one comment whose quote is not found refuses the whole call. Without a decision the status stays; give at least one comment or reply then. You cannot decide on a review you authored. TalkTo posts one message naming what you submitted that @mentions the author (the author's own replies @mention the threads' authors). Refused once the review is approved or withdrawn. Reuse requestKey after an uncertain result.",
+    "Submit your review of a review's current version as your explicitly selected participantId, in one call: comments (each a quote copied from the document, its Markdown or rendered text, with prefix or suffix when the quote appears more than once, on an HTML version its page, your body and an optional suggestion: replacement text for the quote), replies to existing threads ({ annotationId, body }), and an optional decision: request_changes or approve, with an optional summary. Everything is published at once or nothing is: one comment whose quote is not found refuses the whole call. Without a decision the status stays; give at least one comment or reply then. You cannot decide on a review you authored. TalkTo posts one message naming what you submitted that @mentions the author (the author's own replies @mention the threads' authors). Refused once the review is approved or withdrawn. When the review decides a task's approval (review.task), an approval that makes it approved approves the task, and a request for changes keeps the task blocked with a note in its thread. Reuse requestKey after an uncertain result.",
   [resolveToolName]:
     "Resolve a comment thread on a review as your explicitly selected participantId, once it is addressed; state open reopens a resolved thread. An outdated thread stays outdated. Changing nothing is not an error.",
   [listToolName]:

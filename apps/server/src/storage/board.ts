@@ -121,6 +121,13 @@ const attemptsJson = (
 ) => JSON.stringify(attempts.map((item) => [item.taskId, item.epoch]));
 const countRow = Schema.Struct({ count: M.Count });
 const json = (values: ReadonlyArray<string>) => JSON.stringify(values);
+const linkColumns = `l.task_id AS taskId, l.review_id AS reviewId, l.epoch,
+ l.linked_by_participant_id AS linkedBy, l.linked_at AS linkedAt, l.settled, l.settled_at AS settledAt`;
+const linkedReviewRow = Schema.Struct({
+  ...Model.ReviewLink.fields,
+  title: Schema.String,
+  status: Schema.String,
+});
 const needsGroupRow = Schema.Struct({
   id: T.TaskId,
   askKey: Schema.NullOr(Schema.String),
@@ -787,6 +794,66 @@ export const make = ({ execute, all, one, allocateSequence }: Helpers): Store.Bo
         ),
         Effect.asVoid,
       ),
+    reviewLink: (taskId) =>
+      one(Model.ReviewLink, `SELECT ${linkColumns} FROM task_reviews l WHERE l.task_id=?`, [
+        taskId,
+      ]),
+    reviewLinkOf: (reviewId) =>
+      one(Model.ReviewLink, `SELECT ${linkColumns} FROM task_reviews l WHERE l.review_id=?`, [
+        reviewId,
+      ]),
+    putReviewLink: (link) =>
+      execute(
+        `INSERT INTO task_reviews(task_id,review_id,epoch,linked_by_participant_id,linked_at,settled,
+           settled_at) VALUES(?,?,?,?,?,NULL,NULL)
+         ON CONFLICT(task_id) DO UPDATE SET review_id=excluded.review_id, epoch=excluded.epoch,
+           linked_by_participant_id=excluded.linked_by_participant_id,
+           linked_at=excluded.linked_at, settled=NULL, settled_at=NULL`,
+        [link.taskId, link.reviewId, link.epoch, link.linkedBy, link.linkedAt],
+      ).pipe(Effect.asVoid),
+    settleReviewLink: (taskId, settled, at) =>
+      execute(
+        "UPDATE task_reviews SET settled=?, settled_at=MAX(?, linked_at) WHERE task_id=? AND settled IS NULL",
+        [settled, at, taskId],
+      ).pipe(Effect.asVoid),
+    linkedReviews: (ids) =>
+      ids.length === 0
+        ? Effect.succeed(new Map())
+        : all(
+            linkedReviewRow,
+            `SELECT ${linkColumns}, d.title, d.status FROM task_reviews l
+             JOIN review_docs d ON d.id=l.review_id
+             WHERE l.task_id IN (SELECT value FROM json_each(?))`,
+            [json(ids)],
+          ).pipe(
+            Effect.map(
+              (rows) =>
+                new Map(
+                  rows.map(({ title, status, ...link }) => [link.taskId, { link, title, status }]),
+                ),
+            ),
+          ),
+    linkedTasks: (ids) =>
+      ids.length === 0
+        ? Effect.succeed(new Map())
+        : Effect.gen(function* () {
+            const links = yield* all(
+              Model.ReviewLink,
+              `SELECT ${linkColumns} FROM task_reviews l
+               WHERE l.review_id IN (SELECT value FROM json_each(?))`,
+              [json(ids)],
+            );
+            const rows = yield* tasks("WHERE t.id IN (SELECT value FROM json_each(?))", [
+              json(links.map((link) => link.taskId)),
+            ]);
+            const byId = new Map(rows.map((row) => [row.id, row]));
+            return new Map(
+              links.flatMap((link) => {
+                const task = byId.get(link.taskId);
+                return task === undefined ? [] : [[link.reviewId, { link, task }] as const];
+              }),
+            );
+          }),
     summary: Effect.fnUntraced(function* (now) {
       const totals = yield* counts();
       const stalled = yield* count(`SELECT COUNT(*) AS count FROM tasks t WHERE ${stalledSql}`, [

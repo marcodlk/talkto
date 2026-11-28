@@ -234,6 +234,26 @@ export interface BoardStore {
   readonly removeInterests: () => Read<void>;
   readonly removeExpired: (at: number) => Read<void>;
 
+  /** The review that approves this task, or the task this review approves (task-reviews.sql). */
+  readonly reviewLink: (taskId: T.TaskId) => Read<Model.ReviewLink | null>;
+  readonly reviewLinkOf: (reviewId: M.ReviewId) => Read<Model.ReviewLink | null>;
+  /** Link a review to a task, replacing the task's earlier link. */
+  readonly putReviewLink: (link: Model.ReviewLink) => Read<void>;
+  /** Record what the review did to the block it approves. */
+  readonly settleReviewLink: (
+    taskId: T.TaskId,
+    settled: "approved" | "declined",
+    at: number,
+  ) => Read<void>;
+  /** The reviews of these tasks, by task ID; tasks without one are absent. */
+  readonly linkedReviews: (
+    ids: ReadonlyArray<T.TaskId>,
+  ) => Read<ReadonlyMap<string, Model.LinkedReview>>;
+  /** The tasks these reviews approve, by review ID; reviews without one are absent. */
+  readonly linkedTasks: (
+    ids: ReadonlyArray<M.ReviewId>,
+  ) => Read<ReadonlyMap<string, Model.LinkedTask>>;
+
   /** The dashboard's Board top. */
   readonly summary: (now: number) => Read<{
     readonly counts: T.Counts;

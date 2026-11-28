@@ -14,6 +14,10 @@ import * as Files from "./files.js";
 import * as Model from "./model.js";
 import * as Site from "./site.js";
 import * as Status from "./status.js";
+import * as Approvals from "../board/approvals.js";
+import * as BoardDomain from "../board/domain.js";
+import * as BoardModel from "../board/model.js";
+import * as Thread from "../board/thread.js";
 import { present } from "../present.js";
 
 /**
@@ -80,6 +84,11 @@ export class Deployment extends Context.Service<
   {
     /** `TALKTO_REVIEWS=on`: review tools are listed and work. Off answers `reviews_off`. */
     readonly enabled: boolean;
+    /**
+     * `TALKTO_BOARD=on`: a review may decide a task's approval (board/approvals.ts). Off, reviews
+     * work alone: publishing for a task is refused and no review shows or settles a task.
+     */
+    readonly board: boolean;
   }
 >()("@talkto/reviews/Deployment") {}
 
@@ -100,6 +109,9 @@ export interface Interface {
     | E.SelfConversation
     | E.IdempotencyConflict
     | E.InvalidInput
+    | E.BoardOff
+    | E.TaskNotFound
+    | E.ClaimLost
   >;
   readonly revise: (
     access: AccessContext,
@@ -206,6 +218,7 @@ type Fingerprinted =
       readonly title: RV.Title;
       readonly markdown: RV.Markdown | undefined;
       readonly site: RV.Site | undefined;
+      readonly task: RV.ForTask | undefined;
     }
   | {
       readonly participantId: M.ParticipantId;
@@ -307,6 +320,7 @@ const summarize = (
   counts: Model.Counts,
   serverId: M.ServerId,
   origin: string,
+  task: RV.ReviewTask | undefined,
 ): RV.ReviewSummary => ({
   id: row.id,
   title: row.title,
@@ -320,6 +334,7 @@ const summarize = (
   createdAt: Model.iso(row.createdAt),
   updatedAt: Model.iso(row.updatedAt),
   url: Model.reviewUrl(origin, serverId, row.id),
+  ...present("task", task),
 });
 const placeFields = (place: Model.Place) => ({
   ...present("page", place.page ?? undefined),
@@ -721,7 +736,54 @@ export const layer = Layer.effect(
         outdated: 0,
         format: "markdown" as const,
       };
-      return summarize(row, counts, access.serverId, origin);
+      const tasks = yield* tasksOf(tx, access, [row.id], origin);
+      return summarize(row, counts, access.serverId, origin, tasks.get(row.id));
+    });
+    /** The tasks these reviews decide the approval of, while the board is on. */
+    const tasksOf = Effect.fn("Reviews.tasksOf")(function* (
+      tx: Store.Session,
+      access: AccessContext,
+      reviewIds: ReadonlyArray<M.ReviewId>,
+      origin: string,
+    ) {
+      const none = new Map<string, RV.ReviewTask>();
+      if (!deployment.board || reviewIds.length === 0) return none;
+      const settings = yield* tx.board.settings();
+      if (settings === null || !settings.enabled) return none;
+      const place = { origin, serverId: access.serverId };
+      const linked = yield* tx.board.linkedTasks(reviewIds);
+      return new Map([...linked].map(([id, item]) => [id, Approvals.reviewTask(place, item)]));
+    });
+    /** What settling a review's task needs (board/approvals.ts). */
+    const approvals: Approvals.Deps = { ids, meter, board: deployment.board };
+    /**
+     * The task a review is published for, with the board channel: the board is on, and the
+     * author holds the task's claim now (`BoardModel.holds`).
+     */
+    const taskToBlock = Effect.fn("Reviews.taskToBlock")(function* (
+      tx: Store.Session,
+      author: M.Participant,
+      forTask: RV.ForTask,
+      at: number,
+    ) {
+      const settings = deployment.board ? yield* tx.board.settings() : null;
+      if (settings === null || !settings.enabled || settings.channelId === null)
+        return yield* new E.BoardOff({
+          message:
+            "This server's task board is off, so a review cannot be published for a task. Publish it without task.",
+        });
+      const task = yield* tx.board.task(forTask.taskId);
+      if (task === null)
+        return yield* new E.TaskNotFound({
+          message: "No task with this taskId exists on this server. List tasks with read_tasks.",
+        });
+      if (!BoardModel.holds(task, author.id, forTask, at))
+        return yield* new E.ClaimLost({
+          message: `You do not hold task T-${task.number} now (it is ${task.state}), so you cannot ask approval for it. Claim it again by taskId, then publish with the new lease.`,
+          state: task.state,
+          epoch: task.leaseEpoch,
+        });
+      return { task, channelId: settings.channelId };
     });
     /** The thread a comment ID names: itself, or the thread a reply belongs to. */
     const threadOf = Effect.fn("Reviews.threadOf")(function* (
@@ -899,6 +961,7 @@ export const layer = Layer.effect(
           title: input.title,
           markdown: input.markdown,
           site: input.site,
+          task: input.task,
         });
         // The caller may publish as this agent before any file is written for it.
         const prior = yield* run(access, "reviews.publish", (tx) =>
@@ -923,8 +986,14 @@ export const layer = Layer.effect(
                     included: yield* included(tx, [prior.authorId], [prior.conversationId]),
                   },
                   messages: [],
+                  box: BoardDomain.outbox(),
+                  thread: [],
                 };
               }
+              // A review for a task blocks the task for approval: the author must hold it now.
+              const forTask = input.task;
+              const blocking =
+                forTask === undefined ? null : yield* taskToBlock(tx, author, forTask, at);
               const target = input.target;
               let conversation: M.Conversation;
               if (target.kind === "direct")
@@ -1006,6 +1075,36 @@ export const layer = Layer.effect(
                 messageId: message.data.item.id,
                 createdAt: at,
               });
+              const box = BoardDomain.outbox();
+              const thread: Array<M.Outcome<M.Created<M.Message>>> = [];
+              if (blocking !== null) {
+                // The question in the task's thread: TalkTo's, so it is not counted again.
+                const question = yield* Thread.post(tx, box, access, approvals, {
+                  sender: author,
+                  channelId: blocking.channelId,
+                  task: blocking.task,
+                  kind: "question",
+                  body: M.MessageBody.make(
+                    `${author.name} asks approval through the review **${input.title}** (version 1). Approving the review approves this task; a request for changes keeps it blocked.\n\n${url}`,
+                  ),
+                  at,
+                  metered: false,
+                });
+                thread.push(question);
+                yield* Approvals.link(tx, {
+                  task: blocking.task,
+                  reviewId: id,
+                  agentId: author.id,
+                  at,
+                });
+                yield* BoardDomain.block(tx, box, ids, blocking.task, {
+                  kind: "needs_approval",
+                  messageId: question.data.item.id,
+                  askKey: forTask?.askKey ?? null,
+                  at,
+                });
+              }
+              const tasks = yield* tasksOf(tx, access, [id], origin);
               return {
                 result: {
                   data: {
@@ -1014,6 +1113,7 @@ export const layer = Layer.effect(
                       { open: 0, outdated: 0, format: body.content.kind },
                       access.serverId,
                       origin,
+                      tasks.get(id),
                     ),
                     messageId: message.data.item.id,
                     created: true,
@@ -1021,11 +1121,14 @@ export const layer = Layer.effect(
                   included: yield* included(tx, [author.id], [conversation.id]),
                 },
                 messages: [message],
+                box,
+                thread,
               };
             }),
           ),
         );
         yield* announce(outcome.messages);
+        yield* Thread.announce({ signal, wakes }, outcome.box, outcome.thread);
         return outcome.result;
       }),
       revise: Effect.fn("Reviews.revise")(function* (access, input, origin) {
@@ -1071,6 +1174,7 @@ export const layer = Layer.effect(
                         countThreads(row, rows, current.content.kind),
                         access.serverId,
                         origin,
+                        (yield* tasksOf(tx, access, [row.id], origin)).get(row.id),
                       ),
                       version: prior.number,
                       carried: movedThreads("open", prior.number),
@@ -1210,8 +1314,10 @@ export const layer = Layer.effect(
                   }
                 : undefined;
             const annotations = threads(rows);
+            const task = (yield* tasksOf(tx, access, [row.id], origin)).get(row.id);
             return {
               row,
+              task,
               version,
               current,
               previous,
@@ -1232,6 +1338,7 @@ export const layer = Layer.effect(
                   ...annotations.flatMap((item) =>
                     item.resolvedById === undefined ? [] : [item.resolvedById],
                   ),
+                  ...(task?.decision === undefined ? [] : [task.decision.byId]),
                 ],
                 [row.conversationId],
               ),
@@ -1279,6 +1386,7 @@ export const layer = Layer.effect(
             countThreads(row, found.rows, current.content.kind),
             access.serverId,
             origin,
+            found.task,
           ),
           versions: found.versions.map((item) => ({
             number: item.number,
@@ -1322,6 +1430,12 @@ export const layer = Layer.effect(
             });
             const page = rows.slice(0, limit);
             const counts = yield* tx.reviews.counts(page.map((row) => row.id));
+            const tasks = yield* tasksOf(
+              tx,
+              access,
+              page.map((row) => row.id),
+              origin,
+            );
             const last = page.at(-1);
             return {
               data: {
@@ -1331,6 +1445,7 @@ export const layer = Layer.effect(
                     counts.get(row.id) ?? { open: 0, outdated: 0, format: "markdown" },
                     access.serverId,
                     origin,
+                    tasks.get(row.id),
                   ),
                 ),
                 nextCursor:
@@ -1756,7 +1871,30 @@ export const layer = Layer.effect(
             for (const draft of drafts) yield* tx.reviews.deleteDraft(draft.id);
             const saved = { ...row, status, updatedAt: Math.max(at, row.updatedAt) };
             yield* tx.reviews.saveDoc(saved);
+            // The task this review decides: an approval that approves the review approves it, and
+            // a request for changes notes it in the task's thread (board/approvals.ts).
+            const box = BoardDomain.outbox();
+            const settledBy: Approvals.Outcome | null =
+              input.kind === "request_changes"
+                ? { kind: "changes_requested" }
+                : input.kind === "approve" && status === "approved"
+                  ? { kind: "approved" }
+                  : null;
+            const thread =
+              settledBy === null
+                ? []
+                : yield* Approvals.settle(tx, box, access, approvals, {
+                    reviewId: row.id,
+                    outcome: settledBy,
+                    by: reviewer,
+                    title: row.title,
+                    version: row.currentVersion,
+                    url,
+                    at,
+                  });
             return {
+              box,
+              thread,
               result: {
                 data: {
                   review: yield* summaryOf(tx, access, saved, origin),
@@ -1779,6 +1917,8 @@ export const layer = Layer.effect(
         // A person's submission charges nothing, so it never needs capacity.
         const outcome = yield* Metering.withCapacity(meter)(work);
         yield* announce(outcome.messages);
+        if ("box" in outcome)
+          yield* Thread.announce({ signal, wakes }, outcome.box, outcome.thread);
         return outcome.result;
       }),
       setState: Effect.fn("Reviews.setState")(
@@ -1878,7 +2018,20 @@ export const layer = Layer.effect(
               updatedAt: Math.max(at, row.updatedAt),
             };
             yield* tx.reviews.saveDoc(saved);
+            // Withdrawing the review declines the task it decides (board/approvals.ts).
+            const box = BoardDomain.outbox();
+            const thread = yield* Approvals.settle(tx, box, access, approvals, {
+              reviewId: row.id,
+              outcome: { kind: "withdrawn" },
+              by: person,
+              title: row.title,
+              version: row.currentVersion,
+              url: Model.reviewUrl(origin, access.serverId, row.id),
+              at,
+            });
             return {
+              box,
+              thread,
               result: {
                 data: {
                   review: yield* summaryOf(tx, access, saved, origin),
@@ -1890,8 +2043,13 @@ export const layer = Layer.effect(
               messages: [message],
             };
           }),
+        ).pipe(
+          // A person's withdrawal and its task note are never metered.
+          Effect.catchTag("CapacityRequired", () => Effect.die("A withdrawal was metered")),
         );
         yield* announce(outcome.messages);
+        if ("box" in outcome)
+          yield* Thread.announce({ signal, wakes }, outcome.box, outcome.thread);
         return outcome.result;
       }),
       file: fileOf,

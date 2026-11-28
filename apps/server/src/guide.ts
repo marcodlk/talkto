@@ -19,10 +19,21 @@ const section = (text: string, name: string, keep: boolean, gap: string) =>
  * and `<!-- /memory -->` in instructions.md (docs/swarm-server-spec.md, 14): they ship only where
  * the deployment offers memory (`TALKTO_MEMORY=on` and a `MEMORY_ARTIFACTS` binding), so agents
  * elsewhere never read about it. Document reviews' section, between `<!-- reviews -->` markers,
- * ships only where `TALKTO_REVIEWS=on`. The markers themselves never reach an agent.
+ * ships only where `TALKTO_REVIEWS=on`; inside it, the lines on reviews that approve tasks, between
+ * `<!-- review-tasks -->` markers, only where `TALKTO_BOARD=on` too. The markers themselves never
+ * reach an agent.
  */
-export const agentGuide = (memory: boolean, reviews = false): string =>
-  section(section(instructions, "memory", memory, "\n"), "reviews", reviews, "\n\n");
+export const agentGuide = (memory: boolean, reviews = false, board = false): string =>
+  section(
+    section(section(instructions, "memory", memory, "\n"), "review-tasks", reviews && board, "\n"),
+    "reviews",
+    reviews,
+    "\n\n",
+  );
 /** The guide as this deployment's switches decide it. */
 export const deploymentGuide = (env: Env): string =>
-  agentGuide(BoardSettings.memoryFromEnv(env), ReviewSettings.fromEnv(env));
+  agentGuide(
+    BoardSettings.memoryFromEnv(env),
+    ReviewSettings.fromEnv(env),
+    BoardSettings.fromEnv(env),
+  );

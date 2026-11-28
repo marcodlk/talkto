@@ -317,7 +317,11 @@ export const execute = Effect.fn("Agent.execute")(function* (
         meta = {
           ...meta,
           instructionSheet: renderDocumentation(
-            agentGuide((yield* Board.Board).memory, (yield* Reviews.Reviews).enabled),
+            agentGuide(
+              (yield* Board.Board).memory,
+              (yield* Reviews.Reviews).enabled,
+              (yield* Board.Board).enabled,
+            ),
             new URL(meta.instructions.url).origin,
           ),
         };

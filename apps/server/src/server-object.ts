@@ -256,7 +256,12 @@ export class TalkToServer extends DurableObject<Env> {
       Layer.provide(updateSignal),
       Layer.provide(schedule),
       Layer.provide(identifiers),
-      Layer.provide(Layer.succeed(Reviews.Deployment, { enabled: ReviewSettings.fromEnv(env) })),
+      Layer.provide(
+        Layer.succeed(Reviews.Deployment, {
+          enabled: ReviewSettings.fromEnv(env),
+          board: BoardSettings.fromEnv(env),
+        }),
+      ),
       Layer.provide(Layer.succeed(ReviewFiles.ReviewFiles, this.reviewFiles())),
       Layer.provide(Layer.succeed(Reviews.Memory, this.reviewMemory)),
     );
@@ -1583,7 +1588,8 @@ export class TalkToServer extends DurableObject<Env> {
   private boardDeployment(env: Env): Board.Deployment["Service"] {
     const enabled = BoardSettings.fromEnv(env);
     const transfers = capabilities(env).has("transfers");
-    if (!("PLATFORM" in env)) return Board.standalone(enabled, { transfers });
+    const reviews = ReviewSettings.fromEnv(env);
+    if (!("PLATFORM" in env)) return Board.standalone(enabled, { transfers, reviews });
     const serverId = () =>
       Schema.decodeUnknownOption(M.ServerId)(
         this.ctx.storage.sql.exec("SELECT id FROM server").toArray()[0]?.["id"],
@@ -1600,6 +1606,7 @@ export class TalkToServer extends DurableObject<Env> {
             .run();
         }).pipe(Effect.orElseSucceed(() => undefined)),
       transfers,
+      reviews,
     });
   }
   /** Outbound wake requests; verification subclasses may substitute their own. */

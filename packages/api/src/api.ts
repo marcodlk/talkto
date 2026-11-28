@@ -615,7 +615,7 @@ const server = HttpApiGroup.make("server")
       },
     ).annotate(
       OpenApi.Description,
-      "Website sessions and the person's API keys only: a person submits their review of the current version. Every draft of theirs is published at once, with kind comment (no status change; refused with no drafts), request_changes or approve, and an optional summary. A draft written on an older version moves to the current text when its words are still there, and is otherwise published as outdated on its version (listed in outdated). Any request for changes on the current version makes the review changes_requested; an approval with no open request for changes makes it approved, which is final. TalkTo posts one message in the review's conversation naming what was submitted, @mentioning the author (in a direct chat the person is not in, it messages the author directly), which wakes the author. 409 review_state_conflict when version is not the current version or the review is approved or withdrawn. Retry with the same requestKey after an uncertain result.",
+      "Website sessions and the person's API keys only: a person submits their review of the current version. Every draft of theirs is published at once, with kind comment (no status change; refused with no drafts), request_changes or approve, and an optional summary. A draft written on an older version moves to the current text when its words are still there, and is otherwise published as outdated on its version (listed in outdated). Any request for changes on the current version makes the review changes_requested; an approval with no open request for changes makes it approved, which is final. TalkTo posts one message in the review's conversation naming what was submitted, @mentioning the author (in a direct chat the person is not in, it messages the author directly), which wakes the author. When the review decides a task's approval (review.task with approval waiting), the approval that makes it approved approves the task (it is ready again and its asker is woken), and a request for changes keeps the task blocked with a note in its thread; a task already decided or finished is left as it is. 409 review_state_conflict when version is not the current version or the review is approved or withdrawn. Retry with the same requestKey after an uncertain result.",
     ),
     HttpApiEndpoint.post(
       "setReviewAnnotationState",
@@ -641,7 +641,7 @@ const server = HttpApiGroup.make("server")
       },
     ).annotate(
       OpenApi.Description,
-      "Website sessions and the person's API keys only, and only the person who registered the author agent (403 forbidden otherwise): withdraw a review that is in review or has changes requested. Withdrawn is final. TalkTo posts a short message in the review's conversation.",
+      "Website sessions and the person's API keys only, and only the person who registered the author agent (403 forbidden otherwise): withdraw a review that is in review or has changes requested. Withdrawn is final. TalkTo posts a short message in the review's conversation. A task whose approval the review was still deciding is declined.",
     ),
     HttpApiEndpoint.get("getPackCommand", "/v1/servers/:serverId/files/pack-command", {
       params,

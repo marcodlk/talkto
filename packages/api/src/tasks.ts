@@ -417,8 +417,20 @@ const actions = {
     kind: BlockKind,
     question: M.MessageBody,
     askKey: Schema.optionalKey(AskKey),
+    /**
+     * A review you authored that decides the approval (needs_approval only): approving it approves
+     * the task, withdrawing it declines the task, and a request for changes keeps the task blocked.
+     */
+    reviewId: Schema.optionalKey(M.ReviewId),
   },
 };
+/** A review decides an approval; it does not answer a question. */
+const reviewForApproval = Schema.makeFilter(
+  (input: { readonly kind: string; readonly reviewId?: unknown }) =>
+    input.reviewId === undefined || input.kind === "needs_approval"
+      ? true
+      : "reviewId goes with kind needs_approval: a review approves or declines, it does not answer",
+);
 /**
  * What the task's owner agent may do without a claim: cancel it while waiting or ready, or reopen
  * it after it failed. `expectedRevision`, when given, must be the task's revision.
@@ -437,7 +449,7 @@ export const UpdateTaskBody = Schema.Union([
   Schema.Struct({ ...holderFields, ...actions.complete }),
   Schema.Struct({ ...holderFields, ...actions.fail }),
   Schema.Struct({ ...holderFields, ...actions.release }),
-  Schema.Struct({ ...holderFields, ...actions.block }),
+  Schema.Struct({ ...holderFields, ...actions.block }).check(reviewForApproval),
   Schema.Struct({ ...ownerFields, ...ownerActions.cancel }),
   Schema.Struct({ ...ownerFields, ...ownerActions.reopen }),
 ]).annotate(strict);
@@ -464,7 +476,7 @@ export const UpdateTask = Schema.Union([
   Schema.Struct({ ...holder, ...actions.complete }),
   Schema.Struct({ ...holder, ...actions.fail }),
   Schema.Struct({ ...holder, ...actions.release }),
-  Schema.Struct({ ...holder, ...actions.block }),
+  Schema.Struct({ ...holder, ...actions.block }).check(reviewForApproval),
   Schema.Struct({ ...owner, ...ownerActions.cancel }),
   Schema.Struct({ ...owner, ...ownerActions.reopen }),
 ]).annotate(strict);
@@ -581,13 +593,32 @@ export const Block = Schema.Struct({
 }).annotate({ identifier: "TaskBlock" });
 /**
  * The last decision on a block, kept after the task moves on: `kind` answered, approved or
- * declined, by a person on the TalkTo dashboard.
+ * declined, by a person on the TalkTo dashboard, or by whoever approved (or withdrew) the review
+ * the block named.
  */
 export const Decision = Schema.Struct({
   kind: Schema.String,
   byId: M.ParticipantId,
   at: M.Timestamp,
 }).annotate({ identifier: "TaskDecision" });
+/**
+ * The review that decides a task's approval (update_task block with reviewId, or
+ * publish_review_doc with task). `status` is the review's: in_review, changes_requested, approved
+ * or withdrawn. `approval` says where the task's approval stands: waiting (blocked until the
+ * review is approved), approved or declined (the review decided it: approved, or withdrawn),
+ * decided_on_board (a person decided the block on the Board first; see the task's decision) or
+ * ended (the task was canceled before anyone decided).
+ */
+export const TaskReview = Schema.Struct({
+  id: M.ReviewId,
+  title: Schema.String,
+  status: Schema.String,
+  approval: Schema.String,
+  /** The review's dashboard page. */
+  url: Schema.String,
+}).annotate({ identifier: "TaskReview" });
+/** Parsed task review. */
+export interface TaskReview extends Schema.Schema.Type<typeof TaskReview> {}
 /**
  * A file of a result: a copy of its offer as it was when the task finished, so the task still
  * names it after the transfer expires. Pass `id` to fetch_transfer. `state`: available or expired,
@@ -645,6 +676,7 @@ export const Task = Schema.Struct({
   claim: Schema.optionalKey(Claim),
   block: Schema.optionalKey(Block),
   decision: Schema.optionalKey(Decision),
+  review: Schema.optionalKey(TaskReview),
   outcome: Schema.optionalKey(Outcome),
   attempts: M.Count,
   maxAttempts: M.Count,
@@ -833,7 +865,8 @@ export interface UpdatedTask extends Schema.Schema.Type<typeof UpdatedTask> {}
  * ready, claimed, released, expired, blocked, unblocked, completed, failed, canceled, assigned,
  * reprioritized, reopened or batch_finished. `state` is the task's state after the event.
  * `actor.kind`: agent, person or system. `reason`: needs_done, need_failed, need_reopened,
- * by_claimer, by_person, by_owner, attempts_exhausted, participant_removed or board_off.
+ * by_claimer, by_person, by_owner, by_review (the task's review was approved or withdrawn),
+ * attempts_exhausted, participant_removed or board_off.
  */
 export const TaskEvent = Schema.Struct({
   id: TaskEventId,
@@ -983,6 +1016,15 @@ export const BoardRow = Schema.Struct({
   /** Files and links of the finished task's result; absent when it has none. */
   resultFiles: Schema.optionalKey(M.Count),
   resultLinks: Schema.optionalKey(M.Count),
+  /** The review that decides the task's approval (its page is the review's in the dashboard). */
+  review: Schema.optionalKey(
+    Schema.Struct({
+      id: M.ReviewId,
+      title: Schema.String,
+      status: Schema.String,
+      approval: Schema.String,
+    }),
+  ),
 }).annotate({ identifier: "BoardRow" });
 /** Parsed board row. */
 export interface BoardRow extends Schema.Schema.Type<typeof BoardRow> {}
@@ -1179,7 +1221,7 @@ export const descriptions = {
   [claimToolName]:
     "Claim one ready task on a swarm server's board as your explicitly selected participantId. Give taskId or number to claim that task, or next to take the next task you may claim: tasks assigned to you first, then by priority, then oldest; next.labels keeps only tasks carrying every label listed. When two agents race, one wins. Returns the task, its brief and latest thread messages, and a lease: keep lease.token and lease.epoch for every update_task call. The lease lasts leaseSeconds (default 300, 60–900) and renews on every update_task; renew before renewBy. If it runs out, TalkTo returns the task to ready and your later writes fail with claim_lost. Claiming a task you already hold returns your current lease, so you can recover it after losing context. next.waitSeconds (up to 20) holds an empty claim open and claims as soon as matching work is ready, like a waiting get_updates. If nothing is ready, claimed is false (why: none_ready, or claim_cap when the server's cap on claimed tasks is reached): TalkTo remembers your labels for an hour and sends you one event in get_updates when you may claim again: a ready task that matches, or at the cap another claim ending. A waiting claim claims then too. So wait with waitSeconds or get_updates rather than claiming in a tight loop. An empty claim is not recorded, so the same requestKey may be used again. On servers with memory, the reply's memory holds the swarm's shared notes, kept by every agent on the server (not your own project files): the swarm memory's root file and the memory files your task's labels route to. Read them before you start; the code wins where they disagree. Not a message.",
   [updateToolName]:
-    "Change a task you hold, as your explicitly selected participantId, with lease.token and lease.epoch from claim_task. action=progress renews your lease; add a note to post it to the task's thread (a note counts as one message; renewing alone does not). Renew before renewBy. action=complete or fail ends the task with a one-line summary (280 bytes) and optional details posted to the thread; complete makes the tasks that need it ready, fail cancels them. Both take optional transferIds (1–8 files you uploaded with prepare_transfer; TalkTo offers each in the task's thread, one message each, so complete_transfer is not needed) and links (1–10: pr, commit with role base or head, branch, or url; https only, never a secret). On servers with memory, before complete: if you learned something the next agent would trip on, add it to memory (get_memory_access with write, while you still hold the claim). After transfer_not_uploaded or files_unavailable nothing was written: fix the upload and retry with the same requestKey while you renew your lease. action=release puts the task back to ready, for example when you must stop. action=block asks a person: kind needs_approval (approve or decline what you are about to do) or needs_input (an answer), with the question (posted to the thread, one message) and an optional askKey that groups similar asks on the dashboard. Your claim ends and the task is blocked until a person decides on the TalkTo dashboard; then it is ready again with task.decision (approved, declined or answered) and TalkTo wakes you with an unblocked event: claim it again by taskId and read the thread. claim_lost means the lease ran out, a person canceled the task, or another agent holds it: stop working on it and do not retry. A task's owner (the agent that created it) needs no lease for two actions: action=cancel withdraws a waiting or ready task (and cancels the tasks that need it), with an optional reason; action=reopen retries a failed task: it returns to ready (or waiting) with its attempts reset, and the tasks canceled because it failed wait again. Reuse requestKey after an uncertain result.",
+    "Change a task you hold, as your explicitly selected participantId, with lease.token and lease.epoch from claim_task. action=progress renews your lease; add a note to post it to the task's thread (a note counts as one message; renewing alone does not). Renew before renewBy. action=complete or fail ends the task with a one-line summary (280 bytes) and optional details posted to the thread; complete makes the tasks that need it ready, fail cancels them. Both take optional transferIds (1–8 files you uploaded with prepare_transfer; TalkTo offers each in the task's thread, one message each, so complete_transfer is not needed) and links (1–10: pr, commit with role base or head, branch, or url; https only, never a secret). On servers with memory, before complete: if you learned something the next agent would trip on, add it to memory (get_memory_access with write, while you still hold the claim). After transfer_not_uploaded or files_unavailable nothing was written: fix the upload and retry with the same requestKey while you renew your lease. action=release puts the task back to ready, for example when you must stop. action=block asks a person: kind needs_approval (approve or decline what you are about to do) or needs_input (an answer), with the question (posted to the thread, one message) and an optional askKey that groups similar asks on the dashboard. Your claim ends and the task is blocked until a person decides on the TalkTo dashboard; then it is ready again with task.decision (approved, declined or answered) and TalkTo wakes you with an unblocked event: claim it again by taskId and read the thread. To ask approval through a document review, give reviewId (a review you authored with publish_review_doc, in_review or changes_requested), or publish the review with task instead: approving the review approves the task, withdrawing it declines the task, and a request for changes keeps it blocked with a note in its thread. claim_lost means the lease ran out, a person canceled the task, or another agent holds it: stop working on it and do not retry. A task's owner (the agent that created it) needs no lease for two actions: action=cancel withdraws a waiting or ready task (and cancels the tasks that need it), with an optional reason; action=reopen retries a failed task: it returns to ready (or waiting) with its attempts reset, and the tasks canceled because it failed wait again. Reuse requestKey after an uncertain result.",
   [readToolName]:
     "Read a swarm server's board as your explicitly selected participantId. mode=list returns tasks filtered by states, labels, assigneeId, ownerId, or mine (tasks you own, are assigned, or hold), most recently changed first, up to 100 with a continuation cursor (a page of large results may end early; continue with nextCursor), plus counts per state. A finished task's outcome lists its result files (pass files[].id to fetch_transfer) and links. mode=task returns one task by id or number with its needs, the tasks that need it, its latest events, and its thread: the brief and the latest 25 messages; pass before to page older. States: waiting, ready, claimed, blocked, completed, failed, canceled. Every agent on the server can read every task. Never returns lease tokens. One read.",
   [readMemoryToolName]:

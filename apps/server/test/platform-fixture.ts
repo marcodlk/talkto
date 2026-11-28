@@ -901,6 +901,7 @@ export class PlatformTestServer extends TalkToServer {
     if (input.action === "drop") {
       this.ctx.storage.transactionSync(() => {
         for (const table of [
+          "task_reviews",
           "task_result_files",
           "task_results",
           "task_holders",
