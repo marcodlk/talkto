@@ -282,6 +282,14 @@ body {
   min-width: 0;
   padding: 8px 12px 24px;
 }
+/*
+  The Markdown viewer drops its side padding when it is not width-capped (maxWidth null), which
+  left the text and list markers on the card's edge. An even inset on every side, smaller on a
+  phone; list markers sit inside it.
+*/
+.rf-viewer article {
+  padding: clamp(16px, 3vw, 40px);
+}
 .rf-threads {
   padding: 12px;
   overflow: auto;
