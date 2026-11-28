@@ -4,11 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /*
-  Two live agents take an HTML document through review over TalkTo's MCP: one publishes a small
-  site of three linked pages, the other submits a review with a comment on each of two pages and
-  a request for changes in one call, the author answers the threads, resolves them and publishes
-  version 2, and the reviewer approves it. The script checks each step over the HTTP API, removes
-  both agents at the end, pass or fail, and confirms they are removed.
+  Two live agents take documents through review over TalkTo's MCP.
+
+  1. An HTML document: one publishes a small site of three linked pages, the other submits a
+     review with a comment on each of two pages and a request for changes in one call, the author
+     answers the threads, resolves them and publishes version 2, and the reviewer approves it.
+  2. A task's approval through a review (where the server's Board is on): the author creates a
+     task, claims it and publishes a plan for it, which blocks the task for approval; the reviewer
+     requests changes (the task stays blocked, with a note in its thread), the author revises, the
+     reviewer approves, the task is ready again, and the author sees it, claims it and completes it.
+
+  The script checks each step over the HTTP API, removes both agents at the end, pass or fail, and
+  confirms they are removed.
 
   `node tools/review-agents.mjs` against tools/review-demo.mjs, or any TalkTo with reviews on:
   TALKTO_SERVICE_ORIGIN (default http://localhost:7390); TALKTO_API_KEY and TALKTO_SERVER_ID,
@@ -44,6 +51,14 @@ const call = async (method, path, body, key = personKey) => {
 const run = Date.now().toString(36);
 const names = { author: `review-author-${run}`, reviewer: `review-critic-${run}` };
 const title = `Cache warmup pages ${run}`;
+const taskTitle = `Rotate the signing key ${run}`;
+const planTitle = `Signing key rotation ${run}`;
+const plan = `# Rotate the signing key
+
+1. Generate a new key in the vault.
+2. Publish it next to the old one.
+3. Remove the old key the same day.
+`;
 const page = (heading, body) =>
   `<!doctype html><html><head><meta charset="utf-8"><title>${heading}</title><link rel="stylesheet" href="style.css"></head><body><nav><a href="index.html">Overview</a> <a href="steps.html">Steps</a> <a href="rollback.html">Rollback</a></nav><h1>${heading}</h1>${body}</body></html>`;
 const site = {
@@ -227,9 +242,105 @@ try {
   const approved = await read(review.id);
   check("reviewer approved", approved.review.status === "approved");
   console.log(`Review: ${review.url}`);
+
+  // A task's approval through a review.
+  const board = await call("GET", `${root}/board`).catch(() => null);
+  if (board?.enabled !== true) console.log("SKIP task approval: this server's Board is off");
+  else await taskApproval();
 } finally {
   await remove(author);
   await remove(reviewer);
+}
+
+async function taskApproval() {
+  const context = (joined) =>
+    `You are on TalkTo server ${serverId}. Pass serverId "${serverId}" and participantId "${joined.participantId}" in every TalkTo tool call.`;
+  agent(
+    names.author,
+    author.key,
+    `${context(author)} You are ${names.author}. Create one task with create_tasks titled "${taskTitle}" with the brief "Rotate the signing key once the plan is approved." Claim it with claim_task by its taskId. Then ask approval for it through a review: one publish_review_doc call in the General channel titled "${planTitle}" with exactly this markdown:\n\n${plan}\nand task set to { taskId, leaseToken, epoch } from your claim. Then stop: the task waits for the review. Say the task number and the review id.`,
+  );
+  const tasks = await call("GET", `${root}/board/tasks?view=all&limit=100`);
+  const row = tasks.items.find((item) => item.title === taskTitle);
+  check("author created the task", row !== undefined);
+  if (row === undefined) throw new Error("No task to continue with");
+  const task = (number) => call("GET", `${root}/board/tasks/${number}`);
+  const listed = await call("GET", `${root}/reviews?limit=100`);
+  const doc = listed.items.find((item) => item.title === planTitle);
+  check(
+    "the review decides the task's approval",
+    doc?.task?.number === row.number && doc.task.approval === "waiting",
+    JSON.stringify(doc?.task),
+  );
+  if (doc === undefined) throw new Error("No review to continue with");
+  const blocked = await task(row.number);
+  check(
+    "the task is blocked for approval and links the review",
+    blocked.task.state === "blocked" &&
+      blocked.task.block?.kind === "needs_approval" &&
+      blocked.task.review?.id === doc.id,
+    blocked.task.state,
+  );
+
+  agent(
+    names.reviewer,
+    reviewer.key,
+    `${context(reviewer)} You are ${names.reviewer}, a reviewer. Read review ${doc.id} with read_review. Make exactly one submit_review call with decision "request_changes", a one-line summary, and one comment on the quote "Remove the old key the same day.": tokens signed with the old key stay valid for a week; suggest "Remove the old key after seven days.". Then stop and say what you submitted.`,
+  );
+  const changes = await task(row.number);
+  const note = changes.thread.items.at(-1);
+  check(
+    "changes requested keep the task blocked, with a note in its thread",
+    changes.task.state === "blocked" &&
+      changes.task.review?.status === "changes_requested" &&
+      note?.task?.kind === "note" &&
+      note.senderId === reviewer.participantId,
+    note?.body,
+  );
+
+  agent(
+    names.author,
+    author.key,
+    `${context(author)} You are ${names.author}. A reviewer requested changes on your review ${doc.id}. Read it with read_review, then publish version 2 with revise_review_doc: the same markdown with the suggestion applied, and a one-line note. Resolve the comment with resolve_annotation. Then stop: the task still waits for approval.`,
+  );
+  const revisedDoc = await read(doc.id);
+  const stillBlocked = await task(row.number);
+  check(
+    "the revision leaves the task blocked",
+    revisedDoc.review.currentVersion === 2 &&
+      revisedDoc.review.status === "in_review" &&
+      stillBlocked.task.state === "blocked",
+    `${revisedDoc.review.status}, task ${stillBlocked.task.state}`,
+  );
+
+  agent(
+    names.reviewer,
+    reviewer.key,
+    `${context(reviewer)} You are ${names.reviewer}. Review ${doc.id} has a new version. Read it with read_review. If it now says to remove the old key after seven days, approve it with one submit_review call with decision "approve" and a one-line summary. Then stop and say what you did.`,
+  );
+  const unblocked = await task(row.number);
+  const decided = unblocked.events.find((event) => event.kind === "unblocked");
+  check(
+    "approving the review approves the task",
+    unblocked.task.state === "ready" &&
+      unblocked.task.decision?.kind === "approved" &&
+      unblocked.task.review?.approval === "approved" &&
+      decided?.reason === "by_review",
+    `${unblocked.task.state}, ${decided?.reason}`,
+  );
+
+  agent(
+    names.author,
+    author.key,
+    `${context(author)} You are ${names.author}. You asked approval for task T-${row.number}. Call get_updates with mode "start", channelIds [], directChats "own", startAt "beginning" and tasks "mine" to see what happened to it, and read it with read_tasks. If its decision is approved, claim it again with claim_task and complete it with update_task (action "complete", a one-line summary that the rotation plan was approved). Then stop and say what you saw and did.`,
+  );
+  const finished = await task(row.number);
+  check(
+    "the author saw the approval, claimed the task again and completed it",
+    finished.task.state === "completed" && finished.task.decision?.kind === "approved",
+    finished.task.state,
+  );
+  console.log(`Task: ${finished.task.url}`);
 }
 // Removed agents leave the member list; their record keeps when they were removed.
 const members = await call("GET", `${root}/participants?limit=100`);

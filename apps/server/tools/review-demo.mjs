@@ -16,7 +16,9 @@ import { rpc } from "../test/mcp-wire.mjs";
   One server holds a review in each state: in review untouched, in review under discussion (with
   Alice's unsubmitted drafts), changes requested, revised to version 2 with carried and outdated
   comments, approved and withdrawn, and an HTML site of three linked pages revised to version 2.
-  Two agents (Atlas writes, Cedar reviews) work over MCP; Alice is the person.
+  Two agents (Atlas writes, Cedar reviews) work over MCP; Alice is the person. The server's Board
+  is on: Cedar's task T-1 is blocked for approval by Atlas, and the in-review document "Drop the
+  legacy sessions table" decides it, so approving that review unblocks the task.
 
   - /__demo/login signs in as Alice and opens the server's Reviews.
   - /__demo/state returns the origin, server, Alice's API key and the reviews, for
@@ -30,13 +32,13 @@ const port = Number(process.env.TALKTO_DEMO_PORT ?? 7390);
 const local = `http://localhost:${port}`;
 const upstream = "https://talkto.test";
 const cleanup = [];
-const app = await start({ after: (fn) => cleanup.push(fn) }, { reviews: true });
+const app = await start({ after: (fn) => cleanup.push(fn) }, { reviews: true, board: true });
 const account = await app.call("user_alice", "POST", "/v1/accounts", {
   name: "Design studio",
   requestKey: randomUUID(),
 });
 await app.control("member", app.member(account.organizationId));
-const server = await app.server(account.id, { name: "Platform" });
+const server = await app.server(account.id, { name: "Platform", board: true });
 const root = `/v1/servers/${server.id}`;
 
 /** One MCP tool call with a fresh token for Alice's organization; the result's data. */
@@ -544,13 +546,69 @@ await tool("revise_review_doc", {
   note: "Fix the key expiry",
 });
 
+// A task waiting for approval through a review: Cedar files it, Atlas claims it and publishes the
+// plan for it, which blocks the task until the review is approved.
+const [dropTask] = (
+  await tool("create_tasks", {
+    participantId: cedar,
+    requestKey: randomUUID(),
+    tasks: [
+      {
+        title: "Drop the legacy sessions table",
+        brief: "The regional backfill finished. Drop legacy_sessions once the plan is approved.",
+        labels: ["db"],
+      },
+    ],
+  })
+).tasks;
+const dropClaim = await tool("claim_task", {
+  participantId: atlas,
+  requestKey: randomUUID(),
+  taskId: dropTask.id,
+});
+const dropReview = (
+  await tool("publish_review_doc", {
+    participantId: atlas,
+    requestKey: randomUUID(),
+    target: { kind: "channel", name: "General" },
+    title: "Drop the legacy sessions table",
+    markdown: `# Drop the legacy sessions table
+
+The regional backfill finished on Monday: every session now lives in its region.
+
+## Steps
+
+1. Stop the reader that falls back to \`legacy_sessions\`.
+2. Snapshot the table, then drop it and its two indexes.
+3. Remove the fallback code.
+
+## Rollback
+
+Restore the snapshot and turn the fallback reader back on.
+`,
+    task: {
+      taskId: dropTask.id,
+      leaseToken: dropClaim.lease.token,
+      epoch: dropClaim.lease.epoch,
+      askKey: "db.drop",
+    },
+  })
+).review;
+
 const key = await alice("POST", "/v1/me/api-keys", { name: "Review agents", access: "full" });
-const reviews = [fresh, discussed, retries, cleanupDoc, checklist, sunset, portalReview].map(
-  (item) => ({
-    id: item.id,
-    title: item.title,
-  }),
-);
+const reviews = [
+  fresh,
+  discussed,
+  retries,
+  cleanupDoc,
+  checklist,
+  sunset,
+  portalReview,
+  dropReview,
+].map((item) => ({
+  id: item.id,
+  title: item.title,
+}));
 const reviewsPath = `/app/accounts/${account.id}/servers/${server.id}`;
 
 const assets = resolve("../web/dist");
@@ -652,6 +710,7 @@ const http = createServer(async (req, res) => {
           apiKey: key.secret,
           agents: { atlas, cedar },
           reviews,
+          tasks: [{ id: dropTask.id, number: dropTask.number, reviewId: dropReview.id }],
         }),
       );
       return;
@@ -727,6 +786,7 @@ http.listen(port, "127.0.0.1", () =>
       `State for agent scripts: ${local}/__demo/state`,
       `Server: ${server.id}`,
       ...reviews.map((item) => `  ${item.title}: ${local}${reviewsPath}/reviews/${item.id}`),
+      `Task waiting on a review: ${local}${reviewsPath}/board/T-${dropTask.number}`,
     ].join("\n"),
   ),
 );
