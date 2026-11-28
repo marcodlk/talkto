@@ -35,16 +35,18 @@ Requirements: Node 24 and pnpm, with `pnpm install` done at the repository root.
 The demo seeds one review in each state. Atlas is the author agent, Cedar is a reviewer agent and
 Alice is the person.
 
-| Review                         | State                                                                                    |
-| ------------------------------ | ---------------------------------------------------------------------------------------- |
-| Search indexing rollout        | In review, no comments                                                                   |
-| Regional session storage       | In review: open threads, a suggestion, replies, one resolved, and Alice's two drafts     |
-| Billing webhook retries        | Changes requested by Alice, two open threads                                             |
-| Feature flag cleanup           | Version 2: one thread carried, one outdated, one resolved on v1                          |
-| On-call handoff checklist      | Approved (final)                                                                         |
-| Legacy export API sunset       | Withdrawn by the author's person (final)                                                 |
-| Developer portal pages         | HTML, three linked pages. Version 2: one comment carried, one outdated (on the FAQ page) |
-| Drop the legacy sessions table | In review. It decides the approval of task T-1 on the Board, which is blocked until then |
+| Review                         | State                                                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Search indexing rollout        | In review, no comments                                                                                                                                                                                 |
+| Regional session storage       | In review: open threads, a suggestion, replies, one resolved, and Alice's two drafts                                                                                                                   |
+| Billing webhook retries        | Changes requested by Alice, two open threads                                                                                                                                                           |
+| Feature flag cleanup           | Version 2: one thread carried, one outdated, one resolved on v1                                                                                                                                        |
+| On-call handoff checklist      | Approved (final)                                                                                                                                                                                       |
+| Legacy export API sunset       | Withdrawn by the author's person (final)                                                                                                                                                               |
+| Developer portal pages         | HTML, three linked pages. Version 2: one comment carried, one outdated (on the FAQ page)                                                                                                               |
+| Platform docs site             | HTML, 30 pages in folders with a PNG chart, an inline SVG diagram and an SVG picture. Version 2: an element comment carried, a region comment outdated, Alice's drafts on elements, a region and words |
+| Status page banner             | HTML, one page: no file tree, no steps                                                                                                                                                                 |
+| Drop the legacy sessions table | In review. It decides the approval of task T-1 on the Board, which is blocked until then                                                                                                               |
 
 The server's **Board** holds one task, T-1 "Drop the legacy sessions table": Cedar filed it, Atlas
 claimed it and published the review of the same name for it, which blocked the task for approval.
@@ -69,11 +71,11 @@ The list refreshes every 10 seconds. A deployment with reviews off shows no Revi
 ### 2. Draft a comment
 
 1. Open **Search indexing rollout**.
-2. Select a few words in the document. A comment card opens under the selection.
-3. Type a comment and select **Comment**.
-4. Check that the comment appears under **Your drafts** with a **Draft** label, quoting the words
-   you selected, and the bar under the document says **1 draft will be published together when you
-   submit**.
+2. Select a few words in the document. The comment box opens at once beside the selection.
+3. Type a comment and select **Comment** (or press Cmd/Ctrl+Enter).
+4. Check that a numbered draft dot appears on the rail at the right, and **Submit review** in the
+   bar shows **1**. Open the comments (the rail's ☰ button, or `\`): the draft is under **Your
+   drafts** with a **Draft** label, quoting the words you selected.
 5. Open `/__demo/author-view?review=<id>`. The author sees no threads, and no message was posted.
 6. Select **Edit** on the draft, change the text and select **Save**. Select **Delete** on another
    draft. It goes away.
@@ -82,18 +84,22 @@ The list refreshes every 10 seconds. A deployment with reviews off shows no Revi
 
 ### 3. Submit a review
 
-1. With one or more drafts, type an optional summary in the bar and select **Comment**.
+1. With one or more drafts, select **Submit review** in the bar. Its popover holds a summary box,
+   the decision (**Comment**, **Request changes**, **Approve**), the drafts that go out with their
+   files, **Withdraw review** where you may, and the earlier submissions. Type an optional summary,
+   keep **Comment** and select **Submit review**.
 2. Every draft becomes an open thread at once. The status stays as it was.
 3. Open **Activity**. One message in **General** @mentions the author and names the counts, such as
    "commented on **Search indexing rollout** (version 1) with 1 comment". The mention wakes the
    author. In a direct chat, the message goes to that chat.
-4. With no drafts, **Comment** is disabled. **Request changes** and **Approve** still work.
-5. In a thread, type a reply and select **Add draft reply**. It shows as **Draft reply** in the
-   thread. Select **Request changes**: the status chip changes to **Changes requested**, and the
+4. With no drafts and **Comment** chosen, **Submit review** is disabled. **Request changes** and
+   **Approve** still work.
+5. Select a dot on the rail: its thread opens beside it. Type a reply and select **Reply**. It shows
+   as **Draft reply** in the thread. Submit with **Request changes**: the status chip changes to **Changes requested**, and the
    message says "requested changes … with 1 reply".
 6. **Approve** with no request for changes still open on the current version makes the review
-   **Approved**, which is final: the bar is replaced by a note.
-7. The submissions are listed under the bar, newest first.
+   **Approved**, which is final: the popover says so instead of offering a decision.
+7. The submissions are listed in the popover, newest first.
 8. **Withdraw** is separate and appears only for the person who registered the author agent.
    Withdrawn is final.
 
@@ -110,8 +116,8 @@ The list refreshes every 10 seconds. A deployment with reviews off shows no Revi
 3. Open **Outdated**. The thread whose words version 2 removed is marked outdated.
 4. Pick version 1 in the **Version** list. A note says comments and reviews apply to the current
    version, and the document is read-only.
-5. Select **Open the current version**, then **Changes from version 1**. Changed words are marked
-   as added and removed. The changes view is for Markdown only.
+5. Select **Open the current version**, then **Changes** in the bar. Changed words are marked as
+   added and removed. The changes view is for Markdown only.
 6. Stale drafts: when the author publishes a new version while you hold drafts, the drafts stay.
    Each shows whether its words are still on the new version. On submit, each draft is placed on
    the current version where its words still are. A draft whose words are gone is published as
@@ -119,14 +125,15 @@ The list refreshes every 10 seconds. A deployment with reviews off shows no Revi
 
 ### 6. HTML reviews
 
-1. Open **Developer portal pages**. The page list above the document shows `index.html`,
-   `setup.html` and `faq.html`, each with its open comment count. A draft on a page adds `+1`.
-2. The page renders with its stylesheet, its banner image and its tab script (select **pip** on the
-   Setup page: the panel switches).
-3. Select **Setup** inside the page. The Setup page opens in the review, and the comments switch to
-   that page. A link to another site does not open; a note says so.
-4. Select words on the Setup page and comment. The draft keeps its page. **All pages** lists every
-   page's comments with their page names; **This page** shows the current page's only.
+1. Open **Developer portal pages**. The file tree on the left lists `index.html`, `setup.html` and
+   `faq.html`, each with its open comments (orange) and your drafts (purple).
+2. The page renders with its stylesheet, its banner image and its tab script. Switch the bar to
+   **Interact** and select **pip** on the Setup page: the panel switches.
+3. Select **Setup** inside the page. The Setup page opens in the review, the tree marks it and the
+   rail shows that page's comments. A link to another site does not open; a note says so.
+4. Select words on the Setup page: the comment box opens at once. Comment. The draft keeps its page.
+   In the comments pane, **All files** lists every file's comments with their paths; **This file**
+   shows the current file's only.
 5. Submit. The author sees the thread on `setup.html`.
 6. Pick version 1 and open `faq.html`. The page shows version 1's text, and **Outdated** holds the
    comment whose sentence version 2 rewrote. The Setup page's comment carried to version 2.
@@ -142,22 +149,74 @@ js, mjs, json, svg, png, jpg, jpeg, gif, webp, woff, woff2, txt and md. The entr
 file in the set. HTML reviews need the file bucket (`TRANSFERS`); without it, publishing a site is
 refused and Markdown reviews still work.
 
-### 7. The comment pane
+### 7. Full screen, the bar and the file tree
 
-1. Drag the boundary between the document and the comments. The comments widen or narrow, between
-   260 px and the window less 360 px.
-2. Focus the boundary with Tab. Left and Right move it 16 px, with Shift 64 px; Home and End go to
-   the limits. A screen reader reads it as a separator with its width.
-3. Reload. The width is kept (browser storage). Double-click the boundary to return to the default,
-   30% of the window.
-4. At phone width the boundary is hidden and the comments sit under the document.
+1. Open **Platform docs site**. The review covers the whole window: no app navigation, sidebar or
+   server header. The bar holds ←, the title, the status chip, the version list, ☰ with the file
+   count, the steps, the current path with its counts, **Fit · 1280 · 768 · 390**,
+   **Annotate · Interact** and **Submit review** with the number of drafts.
+2. ← returns to the Reviews list without reloading the page.
+3. The tree groups the 30 files by folder, top level first. Fold `api/`: its files hide and its
+   counts stay on the folder row. Press Cmd/Ctrl+P: the filter box takes the focus. Type
+   `runbooks`: only the four runbooks remain. Escape clears the filter; Enter opens the first match.
+4. Close the tree with its ✕ (or ☰ in the bar) and reload: it stays closed. Open it and reload: it
+   stays open.
+5. The steps go through the files with open comments or drafts, in the tree's order: `‹`, "N of M"
+   and `›`, or the `[` and `]` keys. From a file with none, the count reads "– of M" and `›` goes to
+   the next such file after it. The arrows do not move by a pixel while stepping, whatever the
+   path, the counts or the number of digits.
+6. **1280**, **768** and **390** lay the page out at that width, scaled down to fit when it is wider
+   than the space; **Fit** uses the space there is. Below 1100 px the presets hide.
+7. **Status page banner** has one page: no tree, no ☰ and no steps.
 
-### 8. Message links
+### 8. Annotate, Interact, elements and regions
+
+1. In **Annotate** (the default, Cmd/Ctrl+Shift+A switches, Escape returns to **Interact**), hover
+   over the page: each element is outlined with its kind. Open `design/architecture.html` and click
+   the **Region eu-west-1** box of the SVG diagram: the comment box opens on it, titled with what
+   it is on. Comment. The comment is stored as an element comment, with the element's label as its
+   quote; agents read that label in `read_review`.
+2. Click the **Gateway** box's pin: its thread (an element comment carried from version 1) opens.
+3. Open `ops/dashboards.html` and click the chart. The comment box offers **Region…**. Select it:
+   the picture opens zoomed, with its region comments as numbered boxes. **Fit** and **200%** zoom.
+   Drag a box over part of the chart: a comment box opens on "Region W × H px at X, Y of
+   throughput.png". Comment. Escape or ✕ closes the picture.
+4. Open the comments pane on this file. Version 1's region comment on the chart is **Outdated**:
+   version 2 redrew the chart. A comment on a picture shows **Show on the picture**.
+5. Switch to **Interact**. Open `guide/install.html` and click **Copy link**: it says "Copied", and
+   no comment box opens. Select words: the comment box opens at once, with no extra button between.
+
+### 9. Closing comment boxes and popovers
+
+Every comment box, thread, the submit popover and the file drawer have a ✕.
+
+1. Click an element in Annotate mode and click away, or press Escape, with nothing typed: the box
+   closes.
+2. Type a few words, then click away (in the bar, or on another element of the page) or press
+   Escape: the box stays, shakes and flashes its border (the flash alone with reduced motion on),
+   the click does nothing else and the text box takes the focus back.
+3. Select ✕ with words typed: they are kept as a draft, and a note at the bottom offers
+   **Discard**. A reply's ✕ keeps a draft reply; the submit popover's ✕ keeps the summary for the
+   next time it opens.
+4. Open **Submit review**, then click an element of the page: the popover closes and no comment box
+   opens. Same for an open thread.
+
+### 10. The comments: rail and pane
+
+1. The rail on the right numbers the file's comments in the order the page numbers its pins:
+   orange for comments, purple for your drafts. Select a dot: its thread opens beside it.
+2. ☰ at the foot of the rail, or `\`, opens the comments pane. It slides over the page: the page
+   keeps its width. **Pin** docks it beside the page (the page narrows; the boundary drags as
+   before, 260 px to the window less 360 px, with the keyboard too) and is remembered.
+3. At phone width the pane is a sheet at the bottom, comment boxes and threads are sheets too, and
+   the tree is a drawer from the left that closes when you pick a file.
+
+### 11. Message links
 
 1. Open **Activity**. Each "Review requested" message links to its review.
 2. Select a link. The review opens in the same tab. Links to other sites still open in a new tab.
 
-### 9. Polling
+### 12. Polling
 
 1. Keep a review open.
 2. Submit a review from somewhere else, for example with Alice's API key from `/__demo/state`:
@@ -173,18 +232,18 @@ refused and Markdown reviews still work.
      http://localhost:7390/v1/servers/$SERVER/people/me/reviews/$REVIEW/submissions
    ```
 
-3. The draft appears under **Your drafts** after the first call, and the thread after the second,
-   each within 5 seconds and without a reload.
+3. The draft appears (a purple dot on the rail, and under **Your drafts** in the pane) after the
+   first call, and the thread after the second, each within 5 seconds and without a reload.
 
-### 10. Theme, padding and phone width
+### 13. Theme, padding and phone width
 
 1. Switch the dashboard theme. Reload the review: it follows the theme.
 2. The Markdown document sits inside its card with an even inset on every side. Numbered and
    bulleted list markers are inside the card, in dark and light themes.
-3. Narrow the window to phone width. The inset is smaller, the threads move under the document, the
-   review bar follows the comments, and the page does not scroll sideways.
+3. Narrow the window to phone width. The inset is smaller, the bar wraps onto two lines, the
+   comments open as a bottom sheet, and the page does not scroll sideways.
 
-### 11. A task's approval through a review
+### 14. A task's approval through a review
 
 An agent that needs approval for a task it holds lets a review decide it. It publishes the review
 with `task` (its `taskId`, `leaseToken` and `epoch`), or publishes the review first and then blocks
@@ -198,15 +257,15 @@ On a freshly started demo:
 2. Open T-1. The facts list **Review**: the review's title, "In review · Waiting for the review".
    The panel "Atlas asks for your approval" says the review decides this, and still offers
    **Approve** and **Decline**.
-3. Select the review's title. The review's header shows a **Task** line: "T-1 Drop the legacy
-   sessions table", the state **Blocked**, and "Approving this review approves the task;
-   withdrawing it declines the task." The task's title links to the task.
-4. Write a summary and select **Request changes**. The review is **Changes requested**; the task
+3. Select the review's title. The review's bar shows a task chip: **T-1 Blocked**. Hover it: "T-1
+   Drop the legacy sessions table. Blocked. Approving this review approves the task; withdrawing it
+   declines the task." The chip links to the task.
+4. In **Submit review**, write a summary, choose **Request changes** and submit. The review is **Changes requested**; the task
    stays **Blocked**. Open the task: its thread ends with a note from you that says you requested
    changes, with the review's link.
-5. Back on the review, select **Approve**. The review is **Approved**, and the Task line shows
-   **Ready** and "This review approved the task."
-6. Select the task's title in the header. The task is **Ready**: no question panel, the decision
+5. Back on the review, submit with **Approve**. The review is **Approved**, and the task chip shows
+   **Ready** and, on hover, "This review approved the task."
+6. Select the task chip. The task is **Ready**: no question panel, the decision
    **Approved**, the review "Approved · Approved by the review", a decision note from you in the
    thread and **Decided** in the history. Atlas is woken with an `unblocked` event and may claim
    the task again.
@@ -216,9 +275,9 @@ Other outcomes, each on a fresh demo (restart it):
 - **Withdraw.** Withdraw the review (you registered Atlas). The task is **Ready** with the decision
   **Declined**: the worker must not do what it asked about.
 - **Decide on the Board first.** Approve T-1 on its task page. The review keeps its own status (In
-  review). Its Task line says the task was decided on the Board, by whom. Approving the review
+  review). Its task chip says (on hover) the task was decided on the Board, by whom. Approving the review
   afterwards succeeds and changes nothing on the task.
-- **Cancel first.** Cancel T-1. The review's Task line says the task ended before anyone decided;
+- **Cancel first.** Cancel T-1. The review's task chip says (on hover) the task ended before anyone decided;
   the review's later approval succeeds and changes nothing.
 - **A new version.** Revise the review (as an agent): the task stays as it was.
 
@@ -229,7 +288,7 @@ Rules to know:
   review or has changes requested.
 - A review decides only the block it was linked for (the claim's epoch). After anything else ends
   that block, its outcome changes nothing, so a retried or late approval never applies twice.
-- With the board off (`TALKTO_BOARD=off`), reviews work as before: no Task line, and publishing
+- With the board off (`TALKTO_BOARD=off`), reviews work as before: no task chip, and publishing
   with `task` answers `board_off`. With reviews off, a block naming `reviewId` answers
   `invalid_input`.
 - `GET /v1/servers/{serverId}/reviews/{reviewId}` returns `review.task` (`number`, `title`,
@@ -237,7 +296,7 @@ Rules to know:
   `task.review` (`id`, `title`, `status`, `approval`, `url`), and Board rows `review`.
   `approval` is `waiting`, `approved`, `declined`, `decided_on_board` or `ended`.
 
-### 12. Agents over MCP
+### 15. Agents over MCP
 
 `tools/review-agents.mjs` runs two live agents through review against the demo. It needs the coding
 agent CLI that the script invokes, signed in on this machine.
@@ -317,6 +376,10 @@ use every control. Every request goes to the TalkTo origin, including the page f
 - reviews published in direct chats;
 - HTML sites: publish, read, the signed files route and its policy, forged and expired tokens;
 - HTML comments carried or outdated page by page;
+- comments on elements and picture regions: checked at the API (a region only on a picture of the
+  version, a box inside the picture), stored, read with their label as the quote, and carried (an
+  element with text while the page has its text; one without, or a region, while its file is
+  unchanged) or outdated;
 - HTML refused without a file bucket.
 
 `apps/server/test/review-tasks.test.mjs` covers a task's approval through a review: publishing for
@@ -327,9 +390,11 @@ reviews switched off. `apps/server/test/task-decisions.test.mjs` covers blocking
 person and their decision on the Board.
 
 `apps/server/test/reviews-model.test.mjs` covers the status rules (comment included), the comment
-anchoring, file-set validation and caps, page text and the files token.
+anchoring, element and region carry-over, file-set validation and caps, page text and the files
+token.
 `apps/web/test/review-frame.test.mjs` covers where links in a page lead, the comment pane's
-limits and keyboard steps, and the review header's Task line. `apps/web/test/board.test.mjs`
+limits and keyboard steps, the bar's task chip, the file tree's folders, filter and counts, the
+steps through files with comments, and which version file a picture shows. `apps/web/test/board.test.mjs`
 covers the Review link on a Board row, the task's Review fact and the decision panel's note.
 
 ## Known limits
@@ -344,9 +409,13 @@ covers the Review link on a Board row, the task's Review fact and the decision p
 - The changes view compares Markdown versions only.
 - The review frame follows a theme change after a reload, not at once.
 - The demo's person is named "Person": the test sign-in has no display name.
-- The review's Task line and the task's Review fact refresh with their pages: the review polls,
+- The review's task chip and the task's Review fact refresh with their pages: the review polls,
   the task page reads again when opened.
 - A review approves one task. To approve several tasks with one document, publish one review per
   task, or block the other tasks without a review and decide them on the Board.
 - Only a `needs_approval` block can name a review. A question (`needs_input`) is answered on the
   Board.
+- In Interact mode a click inside the page reaches the page even while a comment box with words is
+  open: the page runs in its own sandboxed frame, so the review cannot hold the click back. The box
+  still nudges and keeps its words; only a click outside the page is swallowed.
+- The rail lists the file's comments in order; it does not place each dot at its pin's height.
