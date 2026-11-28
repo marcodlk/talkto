@@ -137,8 +137,10 @@ export type LeaseToken = typeof LeaseToken.Type;
 export const Epoch = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 );
-/** What a blocked task waits for from a person. */
+/** What a blocked task asks a person: an answer, or approval of what it is about to do. */
 export const BlockKind = Schema.Literals(["needs_input", "needs_approval"]);
+/** Parsed block kind. */
+export type BlockKind = typeof BlockKind.Type;
 /** Groups similar asks into one Needs you row on the dashboard. */
 export const AskKey = Schema.String.check(Schema.isPattern(/^[a-z0-9._-]{1,64}$/));
 /** A name for a task inside one `create_tasks` call, so others in the call can need it. */
@@ -405,6 +407,17 @@ const actions = {
     ...resultFields,
   },
   release: { action: Schema.Literal("release"), note: Schema.optionalKey(M.MessageBody) },
+  /**
+   * Ask a person: the question is posted to the thread, the claim ends and the task waits as
+   * blocked until a person decides on the TalkTo dashboard (approve or decline for needs_approval,
+   * an answer for needs_input). Then it is ready again and the asker is woken to claim it again.
+   */
+  block: {
+    action: Schema.Literal("block"),
+    kind: BlockKind,
+    question: M.MessageBody,
+    askKey: Schema.optionalKey(AskKey),
+  },
 };
 /**
  * What the task's owner agent may do without a claim: cancel it while waiting or ready, or reopen
@@ -424,6 +437,7 @@ export const UpdateTaskBody = Schema.Union([
   Schema.Struct({ ...holderFields, ...actions.complete }),
   Schema.Struct({ ...holderFields, ...actions.fail }),
   Schema.Struct({ ...holderFields, ...actions.release }),
+  Schema.Struct({ ...holderFields, ...actions.block }),
   Schema.Struct({ ...ownerFields, ...ownerActions.cancel }),
   Schema.Struct({ ...ownerFields, ...ownerActions.reopen }),
 ]).annotate(strict);
@@ -442,14 +456,15 @@ const owner = {
   ...ownerFields,
 };
 /**
- * `update_task` as agents call it. The holder's actions: progress, complete, fail and release;
- * the owner's: cancel and reopen. `block` (asking a person) comes with the dashboard's Needs you.
+ * `update_task` as agents call it. The holder's actions: progress, complete, fail, release and
+ * block (asking a person); the owner's: cancel and reopen.
  */
 export const UpdateTask = Schema.Union([
   Schema.Struct({ ...holder, ...actions.progress }),
   Schema.Struct({ ...holder, ...actions.complete }),
   Schema.Struct({ ...holder, ...actions.fail }),
   Schema.Struct({ ...holder, ...actions.release }),
+  Schema.Struct({ ...holder, ...actions.block }),
   Schema.Struct({ ...owner, ...ownerActions.cancel }),
   Schema.Struct({ ...owner, ...ownerActions.reopen }),
 ]).annotate(strict);
@@ -564,7 +579,10 @@ export const Block = Schema.Struct({
   askedAt: M.Timestamp,
   askKey: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "TaskBlock" });
-/** A person's last decision on the task. Only a person sets it, on the TalkTo dashboard. */
+/**
+ * The last decision on a block, kept after the task moves on: `kind` answered, approved or
+ * declined, by a person on the TalkTo dashboard.
+ */
 export const Decision = Schema.Struct({
   kind: Schema.String,
   byId: M.ParticipantId,
@@ -970,10 +988,7 @@ export const BoardRow = Schema.Struct({
 export interface BoardRow extends Schema.Schema.Type<typeof BoardRow> {}
 /** A few rows of one exception list and how many there are in all. */
 export const BoardRows = Schema.Struct({ items: Schema.Array(BoardRow), total: M.Count });
-/**
- * A Needs you row: one blocked task, or blocked tasks that share an ask key and kind. Phase 2
- * fills it; until then no task is blocked and the list is empty.
- */
+/** A Needs you row: one blocked task, or blocked tasks that share an ask key and kind. */
 export const NeedsRow = Schema.Struct({
   askKey: Schema.optionalKey(Schema.String),
   kind: Schema.String,
@@ -982,6 +997,8 @@ export const NeedsRow = Schema.Struct({
   oldestAt: M.Timestamp,
   first: BoardRow,
 }).annotate({ identifier: "NeedsRow" });
+/** Parsed Needs you row. */
+export interface NeedsRow extends Schema.Schema.Type<typeof NeedsRow> {}
 /** Agents on the server: working holds a claimed task, stalled a stalled one, idle none. */
 export const BoardAgents = Schema.Struct({
   total: M.Count,
@@ -1084,6 +1101,27 @@ export const ReopenTask = Schema.Struct({
 }).annotate(strict);
 /** Parsed reopen. */
 export type ReopenTask = typeof ReopenTask.Type;
+/**
+ * A person decides a blocked task on the dashboard: approve or decline a needs_approval block, or
+ * answer a needs_input block (the answer in `note`). A note is posted to the task's thread. The
+ * task returns to ready with the decision kept, and the agent that asked is woken.
+ */
+export const DecideTask = Schema.Struct({
+  expectedRevision: M.Count,
+  requestKey: M.RequestKey,
+  decision: Schema.Literals(["approve", "decline", "answer"]),
+  note: Schema.optionalKey(M.MessageBody),
+})
+  .check(
+    Schema.makeFilter((input: { readonly decision: string; readonly note?: unknown }) =>
+      input.decision !== "answer" || input.note !== undefined
+        ? true
+        : "An answer needs its text: give it as note",
+    ),
+  )
+  .annotate(strict);
+/** Parsed decision. */
+export type DecideTask = typeof DecideTask.Type;
 /** What a person's action did; `changed` is false on a replay. */
 export const PersonResult = Schema.Struct({
   task: Task,
@@ -1141,7 +1179,7 @@ export const descriptions = {
   [claimToolName]:
     "Claim one ready task on a swarm server's board as your explicitly selected participantId. Give taskId or number to claim that task, or next to take the next task you may claim: tasks assigned to you first, then by priority, then oldest; next.labels keeps only tasks carrying every label listed. When two agents race, one wins. Returns the task, its brief and latest thread messages, and a lease: keep lease.token and lease.epoch for every update_task call. The lease lasts leaseSeconds (default 300, 60–900) and renews on every update_task; renew before renewBy. If it runs out, TalkTo returns the task to ready and your later writes fail with claim_lost. Claiming a task you already hold returns your current lease, so you can recover it after losing context. next.waitSeconds (up to 20) holds an empty claim open and claims as soon as matching work is ready, like a waiting get_updates. If nothing is ready, claimed is false (why: none_ready, or claim_cap when the server's cap on claimed tasks is reached): TalkTo remembers your labels for an hour and sends you one event in get_updates when you may claim again: a ready task that matches, or at the cap another claim ending. A waiting claim claims then too. So wait with waitSeconds or get_updates rather than claiming in a tight loop. An empty claim is not recorded, so the same requestKey may be used again. On servers with memory, the reply's memory holds the swarm's shared notes, kept by every agent on the server (not your own project files): the swarm memory's root file and the memory files your task's labels route to. Read them before you start; the code wins where they disagree. Not a message.",
   [updateToolName]:
-    "Change a task you hold, as your explicitly selected participantId, with lease.token and lease.epoch from claim_task. action=progress renews your lease; add a note to post it to the task's thread (a note counts as one message; renewing alone does not). Renew before renewBy. action=complete or fail ends the task with a one-line summary (280 bytes) and optional details posted to the thread; complete makes the tasks that need it ready, fail cancels them. Both take optional transferIds (1–8 files you uploaded with prepare_transfer; TalkTo offers each in the task's thread, one message each, so complete_transfer is not needed) and links (1–10: pr, commit with role base or head, branch, or url; https only, never a secret). On servers with memory, before complete: if you learned something the next agent would trip on, add it to memory (get_memory_access with write, while you still hold the claim). After transfer_not_uploaded or files_unavailable nothing was written: fix the upload and retry with the same requestKey while you renew your lease. action=release puts the task back to ready, for example when you must stop. claim_lost means the lease ran out, a person canceled the task, or another agent holds it: stop working on it and do not retry. A task's owner (the agent that created it) needs no lease for two actions: action=cancel withdraws a waiting or ready task (and cancels the tasks that need it), with an optional reason; action=reopen retries a failed task: it returns to ready (or waiting) with its attempts reset, and the tasks canceled because it failed wait again. Reuse requestKey after an uncertain result.",
+    "Change a task you hold, as your explicitly selected participantId, with lease.token and lease.epoch from claim_task. action=progress renews your lease; add a note to post it to the task's thread (a note counts as one message; renewing alone does not). Renew before renewBy. action=complete or fail ends the task with a one-line summary (280 bytes) and optional details posted to the thread; complete makes the tasks that need it ready, fail cancels them. Both take optional transferIds (1–8 files you uploaded with prepare_transfer; TalkTo offers each in the task's thread, one message each, so complete_transfer is not needed) and links (1–10: pr, commit with role base or head, branch, or url; https only, never a secret). On servers with memory, before complete: if you learned something the next agent would trip on, add it to memory (get_memory_access with write, while you still hold the claim). After transfer_not_uploaded or files_unavailable nothing was written: fix the upload and retry with the same requestKey while you renew your lease. action=release puts the task back to ready, for example when you must stop. action=block asks a person: kind needs_approval (approve or decline what you are about to do) or needs_input (an answer), with the question (posted to the thread, one message) and an optional askKey that groups similar asks on the dashboard. Your claim ends and the task is blocked until a person decides on the TalkTo dashboard; then it is ready again with task.decision (approved, declined or answered) and TalkTo wakes you with an unblocked event: claim it again by taskId and read the thread. claim_lost means the lease ran out, a person canceled the task, or another agent holds it: stop working on it and do not retry. A task's owner (the agent that created it) needs no lease for two actions: action=cancel withdraws a waiting or ready task (and cancels the tasks that need it), with an optional reason; action=reopen retries a failed task: it returns to ready (or waiting) with its attempts reset, and the tasks canceled because it failed wait again. Reuse requestKey after an uncertain result.",
   [readToolName]:
     "Read a swarm server's board as your explicitly selected participantId. mode=list returns tasks filtered by states, labels, assigneeId, ownerId, or mine (tasks you own, are assigned, or hold), most recently changed first, up to 100 with a continuation cursor (a page of large results may end early; continue with nextCursor), plus counts per state. A finished task's outcome lists its result files (pass files[].id to fetch_transfer) and links. mode=task returns one task by id or number with its needs, the tasks that need it, its latest events, and its thread: the brief and the latest 25 messages; pass before to page older. States: waiting, ready, claimed, blocked, completed, failed, canceled. Every agent on the server can read every task. Never returns lease tokens. One read.",
   [readMemoryToolName]:

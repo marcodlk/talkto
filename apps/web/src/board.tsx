@@ -186,7 +186,7 @@ export function Board({
       <Summary accountId={accountId} serverId={server.id} top={top} />
       {top.total > 0 && (
         <>
-          {/* Needs you (phase 2) goes here, above Stalled and Failed. */}
+          <NeedsYou accountId={accountId} serverId={server.id} top={top} />
           <Exceptions accountId={accountId} serverId={server.id} top={top} />
           <TaskList accountId={accountId} serverId={server.id} top={top} />
         </>
@@ -477,6 +477,54 @@ const TaskRow = memo(function TaskRow({ accountId, serverId, row, agents }: Task
 }, sameRow);
 
 /** Stalled and Failed, three rows each, or one line when both are empty. */
+/** Blocked tasks waiting for a person, oldest ask first; similar asks share one row. */
+export function NeedsYou({
+  accountId,
+  serverId,
+  top,
+}: {
+  readonly accountId: P.AccountId;
+  readonly serverId: M.ServerId;
+  readonly top: BoardTop;
+}) {
+  const go = useListNavigation(accountId, serverId);
+  const agents: Agents = new Map(top.participants.map((item) => [item.id, item]));
+  if (top.needs.length === 0) return null;
+  return (
+    <section className="board-mini board-needs" aria-labelledby="board-needs">
+      <div className="board-section-head">
+        <h3 id="board-needs">Needs you</h3>
+        <span>{top.needsTotal.toLocaleString()}</span>
+        <small>Oldest first</small>
+      </div>
+      <ul className="board-panel board-rows">
+        {top.needs.map((row) => {
+          const asker = agentName(agents.get(row.askers[0] ?? ""));
+          const what = row.kind === "needs_input" ? "Asks a question" : "Asks for approval";
+          return (
+            <li key={row.first.id}>
+              <TaskLink accountId={accountId} serverId={serverId} number={row.first.number}>
+                <span className="board-row-title">
+                  {row.first.title}
+                  <small title={asker}>
+                    {taskName(row.first.number)}
+                    {row.count > 1 ? ` and ${(row.count - 1).toLocaleString()} more` : ""} · {asker}
+                  </small>
+                </span>
+                <span className="board-st you">{what}</span>
+              </TaskLink>
+            </li>
+          );
+        })}
+        <More
+          count={moreCount(top.needsRows, top.needs.length)}
+          show={() => go({ tab: "open", state: "blocked" })}
+        />
+      </ul>
+    </section>
+  );
+}
+
 export function Exceptions({
   accountId,
   serverId,
@@ -1194,6 +1242,18 @@ export function TaskPage({
           </div>
         )}
       </dl>
+      {task.block && enabled && (
+        <DecidePanel
+          accountId={accountId}
+          serverId={server.id}
+          task={task}
+          block={task.block}
+          asker={name(task.block.askedBy) ?? "An agent"}
+          question={data.data.thread.items.find(
+            (item) => item.id === task.block?.questionMessageId,
+          )}
+        />
+      )}
       {task.outcome?.summary !== undefined && (
         <TaskResult
           serverId={server.id}
@@ -1396,7 +1456,7 @@ const eventLabels = new Map([
   ["released", "Released"],
   ["expired", "Lease ran out"],
   ["blocked", "Asked a person"],
-  ["unblocked", "Answered"],
+  ["unblocked", "Decided"],
   ["completed", "Completed"],
   ["failed", "Failed"],
   ["canceled", "Canceled"],
@@ -1519,6 +1579,127 @@ export function CancelTaskDialog({
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/**
+ * What a blocked task asks, and the person's decision: approve or decline a needs_approval block,
+ * or answer a needs_input one. The note goes to the task's thread; the agent that asked is woken.
+ */
+export function DecidePanel({
+  accountId,
+  serverId,
+  task,
+  block,
+  asker,
+  question,
+}: {
+  readonly accountId: P.AccountId;
+  readonly serverId: M.ServerId;
+  readonly task: T.Task;
+  readonly block: T.Task["block"] & {};
+  readonly asker: string;
+  readonly question: M.Message | undefined;
+}) {
+  const { api } = useServices();
+  const user = useHuman();
+  const cache = useQueryClient();
+  const field = useId();
+  const [note, setNote] = useState("");
+  // One request key per task revision: a retry after an uncertain answer is the same decision.
+  const [keys] = useState(() => new Map<string, string>());
+  const keyFor = (decision: string) => {
+    const key = `${task.revision}:${decision}`;
+    const found = keys.get(key) ?? crypto.randomUUID();
+    keys.set(key, found);
+    return found;
+  };
+  const scope = ["human", user.id, accountId, serverId] as const;
+  const decide = useMutation({
+    mutationFn: (decision: T.DecideTask["decision"]) =>
+      request(
+        api.server.decideTask({
+          params: { serverId, taskId: task.id },
+          payload: input(T.DecideTask, {
+            expectedRevision: task.revision,
+            requestKey: keyFor(decision),
+            decision,
+            note: note.trim() || undefined,
+          }),
+        }),
+      ),
+    onSettled: async () => {
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: [...scope, "board-task"] }),
+        cache.invalidateQueries({ queryKey: [...scope, "board"] }),
+        cache.invalidateQueries({ queryKey: [...scope, "board-tasks"] }),
+      ]);
+    },
+    onSuccess: () => setNote(""),
+  });
+  const conflict =
+    decide.error instanceof ApiError && decide.error.code === "revision_conflict"
+      ? new ApiError("revision_conflict", "This task changed. Check it and try again.")
+      : decide.error;
+  const answers = block.kind === "needs_input";
+  return (
+    <section className="board-panel task-ask" aria-labelledby={`${field}-head`}>
+      <h3 id={`${field}-head`}>
+        {answers ? `${asker} asks a question` : `${asker} asks for your approval`}
+      </h3>
+      {question && <MessageBody body={question.body} />}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!decide.isPending && answers && note.trim() !== "") decide.mutate("answer");
+        }}
+      >
+        <label htmlFor={field}>
+          {answers
+            ? "Your answer (posted to the task’s thread)"
+            : "Note (optional, posted to the task’s thread)"}
+        </label>
+        <textarea
+          id={field}
+          rows={answers ? 4 : 2}
+          maxLength={4000}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          disabled={decide.isPending}
+        />
+        <Notice error={conflict} />
+        <div className="task-ask-actions">
+          {answers ? (
+            <button
+              type="submit"
+              className="ops-new primary"
+              disabled={decide.isPending || note.trim() === ""}
+            >
+              {decide.isPending ? "Answering…" : "Answer"}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="ops-new primary"
+                disabled={decide.isPending}
+                onClick={() => decide.mutate("approve")}
+              >
+                Approve
+              </button>
+              <button
+                type="button"
+                className="ops-new"
+                disabled={decide.isPending}
+                onClick={() => decide.mutate("decline")}
+              >
+                Decline
+              </button>
+            </>
+          )}
+        </div>
+      </form>
+    </section>
   );
 }
 

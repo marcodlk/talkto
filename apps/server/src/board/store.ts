@@ -39,6 +39,18 @@ export interface BoardEntry {
 }
 
 /**
+ * One Needs you row: the blocked tasks that share an ask key and kind (a task without a key is a
+ * row of its own), with the oldest ask first.
+ */
+export interface NeedsGroup {
+  readonly first: Model.TaskRow;
+  readonly askKey: string | null;
+  readonly kind: string;
+  readonly count: number;
+  readonly askers: ReadonlyArray<M.ParticipantId>;
+  readonly oldestAt: number;
+}
+/**
  * The board's tables inside one synchronous transaction (migrations/board.sql). Every operation is
  * one or a few local statements; the domain rules live in board/domain.ts.
  */
@@ -230,6 +242,9 @@ export interface BoardStore {
     readonly agents: { readonly total: number; readonly working: number; readonly stalled: number };
     readonly stalledRows: ReadonlyArray<Model.TaskRow>;
     readonly failedRows: ReadonlyArray<Model.TaskRow>;
+    /** The first three Needs you rows, oldest ask first, and how many rows there are. */
+    readonly needs: ReadonlyArray<NeedsGroup>;
+    readonly needsRows: number;
   }>;
   /** What changes the Board top: the newest event, the stalled count and the newest note. */
   readonly version: (now: number) => Read<string>;

@@ -1064,3 +1064,37 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* A blocked task's ask and the person's decision, on the task page. */
+.task-ask {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 24px;
+  padding: 16px 20px;
+  border-left: 3px solid var(--lamp-ink);
+}
+.task-ask h3 {
+  margin: 0;
+  color: var(--lamp-ink);
+  font: 600 15px/1.4 var(--sans);
+}
+.task-ask form {
+  display: grid;
+  gap: 8px;
+}
+.task-ask label {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ops-console .task-ask textarea {
+  width: 100%;
+  padding: 10px 12px;
+}
+.task-ask-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.board-needs {
+  margin-bottom: 16px;
+}

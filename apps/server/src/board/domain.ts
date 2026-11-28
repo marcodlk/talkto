@@ -60,6 +60,14 @@ const leaseEnded = {
   claimedAt: null,
   leaseExpiresAt: null,
 } as const;
+/** A task's block columns once the block ended: decided, or the task canceled while blocked. */
+export const blockEnded = {
+  blockKind: null,
+  blockMessageId: null,
+  blockedBy: null,
+  blockedAt: null,
+  blockKey: null,
+} as const;
 /**
  * Tasks one transaction moves at most on the system's behalf (expiries, cancels through needs and
  * dependents made ready, together); the alarm finishes the rest.
@@ -78,8 +86,8 @@ const spend = (box: Outbox, at: number) => {
 };
 
 /**
- * The task's owner, assignee and holder, without the actor, plus `extra`. A participant listed
- * twice keeps the waking row (spec 5.1).
+ * The task's owner, assignee and holder (or, while it is blocked, the agent that asked), without
+ * the actor, plus `extra`. A participant listed twice keeps the waking row (spec 5.1).
  */
 export const parties = (
   task: Model.TaskRow,
@@ -95,6 +103,7 @@ export const parties = (
   add(task.ownerId, false);
   add(task.assigneeId, false);
   add(task.claimerId, false);
+  add(task.blockedBy, false);
   for (const item of extra) add(item.participantId, item.wakes);
   return [...found].map(([participantId, wakes]) => ({ participantId, wakes }));
 };
@@ -186,8 +195,8 @@ export const emitEnded = Effect.fn("Board.emitEnded")(function* (
 });
 
 /**
- * Announce a task that has just become claimable (`ready`, or `released` and `expired`'s
- * follow-up). An assigned task wakes its assignee; an unassigned one goes to the agent that has
+ * Announce a task that has just become claimable (`ready`, `unblocked`, or `released` and
+ * `expired`'s follow-up). An assigned task wakes its assignee; an unassigned one goes to the agent that has
  * waited longest for work its labels match, once until that agent claims again (section 6). When
  * a claim just ended (`freed`) and nobody waits for this task, an agent the claim cap stopped
  * hears of it instead, if other work it may claim is ready (`emitEnded`).
@@ -197,7 +206,7 @@ export const announceReady = Effect.fn("Board.announceReady")(function* (
   box: Outbox,
   ids: Ids,
   task: Model.TaskRow,
-  kind: "ready" | "released" | "assigned",
+  kind: "ready" | "released" | "assigned" | "unblocked",
   actor: Actor,
   at: number,
   reason: Model.Reason | null,
@@ -211,7 +220,7 @@ export const announceReady = Effect.fn("Board.announceReady")(function* (
   let interested = false;
   if (task.assigneeId !== null) {
     // Work given by name wakes its assignee, unless the assignee put it back itself.
-    if (kind === "ready" && task.assigneeId !== actorId(actor))
+    if ((kind === "ready" || kind === "unblocked") && task.assigneeId !== actorId(actor))
       extra.push({ participantId: task.assigneeId, wakes: true });
   } else {
     // One agent waiting for these labels, never the one that just gave the task up.
@@ -538,6 +547,78 @@ export const expire = Effect.fn("Board.expire")(function* (
   }
   if (due.length >= limit) arm(box, at);
   return expired;
+});
+
+/**
+ * The holder asks a person (spec 4.4): the question is already in the thread (`messageId`), the
+ * claim ends and the task waits as blocked until a decision (`decide`). Its owner and assignee
+ * hear; at a claim cap, the agent waiting longest for a slot hears too (`emitEnded`).
+ */
+export const block = Effect.fn("Board.block")(function* (
+  tx: Store.Session,
+  box: Outbox,
+  ids: Ids,
+  task: Model.TaskRow,
+  input: {
+    readonly kind: T.BlockKind;
+    readonly messageId: M.MessageId;
+    readonly askKey: string | null;
+    readonly at: number;
+  },
+) {
+  const asker = task.claimerId;
+  if (asker === null) return yield* Effect.die("Only a claimed task can be blocked");
+  const actor: Actor = { kind: "agent", id: asker };
+  const after = yield* save(
+    tx,
+    task,
+    changed(task, input.at, {
+      ...leaseEnded,
+      state: "blocked",
+      blockKind: input.kind,
+      blockMessageId: input.messageId,
+      blockedBy: asker,
+      blockedAt: input.at,
+      blockKey: input.askKey,
+      lastNoteAt: input.at,
+    }),
+  );
+  yield* emitEnded(tx, box, ids, after, "blocked", actor, input.at, parties(after, actor));
+  return after;
+});
+/** What a decision on a block records (tasks.decision). */
+export type Decision = "answered" | "approved" | "declined";
+/**
+ * Decide a blocked task: the block clears, the decision stays on the task as its proof, and the
+ * task is ready again (event `unblocked`). The agent that asked is woken to claim it again;
+ * like any ready task, an agent waiting for its labels hears of it too.
+ */
+export const decide = Effect.fn("Board.decide")(function* (
+  tx: Store.Session,
+  box: Outbox,
+  ids: Ids,
+  task: Model.TaskRow,
+  decision: Decision,
+  actor: { readonly kind: "agent" | "person"; readonly id: M.ParticipantId },
+  reason: Model.Reason,
+  at: number,
+) {
+  const asked: ReadonlyArray<Model.Recipient> =
+    task.blockedBy === null ? [] : [{ participantId: task.blockedBy, wakes: true }];
+  const after = yield* save(
+    tx,
+    task,
+    changed(task, at, {
+      ...blockEnded,
+      state: "ready",
+      readyAt: at,
+      decision,
+      decidedBy: actor.id,
+      decidedAt: at,
+    }),
+  );
+  yield* announceReady(tx, box, ids, after, "unblocked", actor, at, reason, asked);
+  return after;
 });
 
 /** End a claim the holder did not end: a person, a removal or the board switch released it. */

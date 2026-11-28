@@ -662,6 +662,19 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
             );
           }),
         ),
+      decideTask: ({ params, payload }) =>
+        website(
+          Effect.gen(function* () {
+            const { person } = yield* RequestContext;
+            const at = yield* origin;
+            return yield* respond(
+              reads,
+              params.serverId,
+              (access) => board.decide(access, person, params.taskId, payload, at),
+              { operation: "decideTask", kind: "admin" },
+            );
+          }),
+        ),
       downloadTransfer: ({ params }) =>
         respond(
           reads,

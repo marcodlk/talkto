@@ -539,6 +539,15 @@ const server = HttpApiGroup.make("server")
       OpenApi.Description,
       "Website sessions and the person's API keys only: a person reopens one failed task. expectedRevision must be the task's revision (409 revision_conflict otherwise; 409 task_state_conflict when the task is not failed). It returns to ready, or to waiting while a need is unfinished, with its attempts reset; the tasks canceled because it failed wait again (listed in reopened). A note is posted to the task's thread. Retry with the same requestKey after an uncertain result.",
     ),
+    HttpApiEndpoint.post("decideTask", "/v1/servers/:serverId/people/me/tasks/:taskId/decision", {
+      params: { ...params, taskId: T.TaskId },
+      payload: T.DecideTask,
+      success: Envelope.success(T.PersonResult),
+      error: errors,
+    }).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: a person decides one blocked task. decision approve or decline answers a needs_approval block, answer (with its text in note) a needs_input block (400 invalid_input for the other). expectedRevision must be the task's revision (409 revision_conflict otherwise; 409 task_state_conflict when the task is not blocked). The note is posted to the task's thread; the task returns to ready with task.decision kept, and the agent that asked is woken to claim it again. Retry with the same requestKey after an uncertain result.",
+    ),
     HttpApiEndpoint.get("listReviews", "/v1/servers/:serverId/reviews", {
       params,
       query: RV.ListReviewsQuery,

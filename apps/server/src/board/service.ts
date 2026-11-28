@@ -162,6 +162,21 @@ export interface Interface {
     T.PersonResult,
     E.TaskNotFound | E.TaskStateConflict | E.RevisionConflict | E.IdempotencyConflict
   >;
+  /** A person decides a blocked task on the dashboard: approve, decline or answer it. */
+  readonly decide: (
+    access: AccessContext,
+    person: TalkTo.PersonProfile,
+    taskId: T.TaskId,
+    input: T.DecideTask,
+    origin: string,
+  ) => Response<
+    T.PersonResult,
+    | E.TaskNotFound
+    | E.TaskStateConflict
+    | E.RevisionConflict
+    | E.IdempotencyConflict
+    | E.InvalidInput
+  >;
   /** A person reopens a failed task on the dashboard. */
   readonly reopen: (
     access: AccessContext,
@@ -222,7 +237,12 @@ type Fingerprinted =
   | Omit<T.ClaimTask, "serverId" | "requestKey">
   | Omit<T.UpdateTask, "serverId" | "requestKey">
   | { readonly taskId: T.TaskId; readonly reason: T.CancelTask["reason"] | null }
-  | { readonly taskId: T.TaskId; readonly reopen: T.ReopenTask["note"] | null };
+  | { readonly taskId: T.TaskId; readonly reopen: T.ReopenTask["note"] | null }
+  | {
+      readonly taskId: T.TaskId;
+      readonly decision: T.DecideTask["decision"];
+      readonly note: T.DecideTask["note"] | null;
+    };
 const fingerprint = (value: Fingerprinted) =>
   Effect.promise(() =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))),
@@ -235,6 +255,12 @@ const name = (row: Pick<Model.TaskRow, "number">) => `T-${row.number}`;
 const conflict = () =>
   new E.IdempotencyConflict({ message: "The request key was already used for different input." });
 const invalid = (message: string) => new E.InvalidInput({ message });
+/** What a person's decision records on the task, by what they chose. */
+const decisions = {
+  approve: "approved",
+  decline: "declined",
+  answer: "answered",
+} as const satisfies Record<T.DecideTask["decision"], Domain.Decision>;
 const invalidCursor = () =>
   new E.InvalidCursor({ message: "The continuation token does not match this request." });
 const notFound = () =>
@@ -656,6 +682,11 @@ export const layer = Layer.effect(
             message: `Task ${name(row)} waits for tasks it needs to complete. It becomes ready by itself; claim other work meanwhile.`,
             reason: "waiting_on_needs",
           });
+        case "blocked":
+          return yield* new E.TaskNotClaimable({
+            message: `Task ${name(row)} is blocked: it waits for a person's decision on the TalkTo dashboard. It becomes ready once they decide, and the agent that asked is woken; claim other work meanwhile.`,
+            reason: "blocked",
+          });
         default:
           return yield* new E.TaskStateConflict({
             message: `Task ${name(row)} is ${row.state}, so it cannot be claimed.`,
@@ -737,6 +768,7 @@ export const layer = Layer.effect(
             });
       const after = yield* Domain.save(tx, row, {
         ...row,
+        ...Domain.blockEnded,
         claimerId: null,
         leaseToken: null,
         leaseSeconds: null,
@@ -761,7 +793,10 @@ export const layer = Layer.effect(
         Domain.parties(
           after,
           actor,
-          row.claimerId === null ? [] : [{ participantId: row.claimerId, wakes: true }],
+          // The holder, or the agent waiting for a decision: the task stopped being theirs.
+          [row.claimerId, row.blockedBy].flatMap((id) =>
+            id === null ? [] : [{ participantId: id, wakes: true }],
+          ),
         ),
         input.reason,
       );
@@ -816,6 +851,47 @@ export const layer = Layer.effect(
         input.at,
       );
       return { after: reopened.task, message, reopened: reopened.reopened };
+    });
+    /**
+     * A person decides a blocked task, with their note (an answer's text) posted to its thread
+     * first: see `Domain.decide`.
+     */
+    const decideRow = Effect.fn("Board.decideRow")(function* (
+      tx: Store.Session,
+      box: Domain.Outbox,
+      access: AccessContext,
+      input: {
+        readonly row: Model.TaskRow;
+        readonly sender: M.Participant;
+        readonly decision: T.DecideTask["decision"];
+        readonly body: typeof M.MessageBody.Type | null;
+        readonly channelId: M.ConversationId;
+        readonly at: number;
+      },
+    ) {
+      const message =
+        input.body === null
+          ? null
+          : yield* post(tx, box, access, {
+              sender: input.sender,
+              channelId: input.channelId,
+              task: input.row,
+              kind: input.decision === "answer" ? "answer" : "decision",
+              body: input.body,
+              at: input.at,
+              metered: false,
+            });
+      const after = yield* Domain.decide(
+        tx,
+        box,
+        ids,
+        input.row,
+        decisions[input.decision],
+        { kind: "person", id: input.sender.id },
+        "by_person",
+        input.at,
+      );
+      return { after, message };
     });
     const notFailed = (row: Model.TaskRow) =>
       new E.TaskStateConflict({
@@ -1246,7 +1322,9 @@ export const layer = Layer.effect(
             ? (input.note ?? null)
             : input.action === "cancel"
               ? (input.reason ?? null)
-              : (input.details ?? null);
+              : input.action === "block"
+                ? input.question
+                : (input.details ?? null);
         const finishing = input.action === "complete" || input.action === "fail" ? input : null;
         const transferIds = finishing?.transferIds ?? [];
         const links = (finishing?.links ?? []).map(normalizeLink);
@@ -1412,6 +1490,7 @@ export const layer = Layer.effect(
               release: "note",
               complete: "result",
               fail: "failure",
+              block: "question",
             } as const satisfies Record<(typeof input)["action"], Model.MessageKind>;
             const message =
               body === null
@@ -1541,6 +1620,16 @@ export const layer = Layer.effect(
                   "by_claimer",
                 );
                 finished = yield* Domain.finish(tx, box, ids, after, at);
+                break;
+              }
+              case "block": {
+                if (message === null) return yield* Effect.die("A block has no question");
+                after = yield* Domain.block(tx, box, ids, row, {
+                  kind: input.kind,
+                  messageId: message.data.item.id,
+                  askKey: input.askKey ?? null,
+                  at,
+                });
                 break;
               }
             }
@@ -1770,10 +1859,34 @@ export const layer = Layer.effect(
             counts.completed +
             counts.failed +
             counts.canceled;
-          const blocked = top.counts.blocked;
           const stalled = yield* View.boardRows(tx, top.stalledRows, at);
           const failed = yield* View.boardRows(tx, top.failedRows, at);
-          const named = rowAgents([...stalled, ...failed]);
+          const firsts = yield* View.boardRows(
+            tx,
+            top.needs.map((group) => group.first),
+            at,
+          );
+          const needs = top.needs.flatMap((group, index): ReadonlyArray<T.NeedsRow> => {
+            const first = firsts[index];
+            return first === undefined
+              ? []
+              : [
+                  {
+                    ...present("askKey", group.askKey),
+                    kind: group.kind,
+                    count: group.count,
+                    askers: group.askers,
+                    oldestAt: Model.iso(group.oldestAt),
+                    first,
+                  },
+                ];
+          });
+          const named = [
+            ...new Set([
+              ...rowAgents([...stalled, ...failed, ...firsts]),
+              ...needs.flatMap((row) => row.askers),
+            ]),
+          ];
           const participants = named.length === 0 ? [] : yield* tx.participantsByIds(named);
           return withAgents<T.Board>(participants, {
             changed: true,
@@ -1788,10 +1901,9 @@ export const layer = Layer.effect(
               ...top.agents,
               idle: Math.max(0, top.agents.total - top.agents.working),
             },
-            // Asking a person comes with Needs you (phase 2); until then nothing is blocked.
-            needs: [],
-            needsTotal: blocked,
-            needsRows: blocked,
+            needs,
+            needsTotal: top.counts.blocked,
+            needsRows: top.needsRows,
             stalled: { items: stalled, total: top.stalled },
             failed: { items: failed, total: top.counts.failed },
             ...present("memory", memory.offered ? { started: remembered !== null } : null),
@@ -1898,7 +2010,8 @@ export const layer = Layer.effect(
       taskId: T.TaskId,
       input:
         | ({ readonly kind: "cancel" } & T.CancelTask)
-        | ({ readonly kind: "reopen" } & T.ReopenTask),
+        | ({ readonly kind: "reopen" } & T.ReopenTask)
+        | ({ readonly kind: "decide" } & T.DecideTask),
       origin: string,
     ) {
       const at = yield* Clock.currentTimeMillis;
@@ -1906,88 +2019,118 @@ export const layer = Layer.effect(
       const inputHash = yield* fingerprint(
         input.kind === "cancel"
           ? { taskId, reason: input.reason ?? null }
-          : { taskId, reopen: input.note ?? null },
+          : input.kind === "reopen"
+            ? { taskId, reopen: input.note ?? null }
+            : { taskId, decision: input.decision, note: input.note ?? null },
       );
       const personId = M.ParticipantId.make(yield* ids.uuid());
       const box = Domain.outbox();
-      const result = yield* run(
-        access,
-        input.kind === "cancel" ? "cancelTask" : "reopenTask",
-        (tx) =>
-          Effect.gen(function* () {
-            const settings = yield* requireBoard(tx);
-            yield* Domain.expire(tx, box, ids, at);
-            const prior = yield* tx.board.request(access.grantId, input.requestKey);
-            if (prior !== null) {
-              if (prior.operation !== "person" || prior.inputHash !== inputHash)
-                return yield* conflict();
-              const row = yield* tx.board.task(taskId);
-              if (row === null) return yield* Effect.die("A changed task is missing");
-              return {
-                outcome: empty<T.PersonResult>({
-                  task: yield* View.one(tx, place(access, origin), row),
-                  changed: false,
-                  canceled: [],
-                }),
-                message: null,
-              };
-            }
+      const operations = { cancel: "cancelTask", reopen: "reopenTask", decide: "decideTask" };
+      const result = yield* run(access, operations[input.kind], (tx) =>
+        Effect.gen(function* () {
+          const settings = yield* requireBoard(tx);
+          yield* Domain.expire(tx, box, ids, at);
+          const prior = yield* tx.board.request(access.grantId, input.requestKey);
+          if (prior !== null) {
+            if (prior.operation !== "person" || prior.inputHash !== inputHash)
+              return yield* conflict();
             const row = yield* tx.board.task(taskId);
-            if (row === null) return yield* notFound();
-            if (input.kind === "cancel" && Model.isFinal(row.state))
+            if (row === null) return yield* Effect.die("A changed task is missing");
+            return {
+              outcome: empty<T.PersonResult>({
+                task: yield* View.one(tx, place(access, origin), row),
+                changed: false,
+                canceled: [],
+              }),
+              message: null,
+            };
+          }
+          const row = yield* tx.board.task(taskId);
+          if (row === null) return yield* notFound();
+          if (input.kind === "cancel" && Model.isFinal(row.state))
+            return yield* new E.TaskStateConflict({
+              message: `Task ${name(row)} is already ${row.state}.`,
+              state: row.state,
+            });
+          if (input.kind === "reopen" && row.state !== "failed") return yield* notFailed(row);
+          if (input.kind === "decide") {
+            if (row.state !== "blocked")
               return yield* new E.TaskStateConflict({
-                message: `Task ${name(row)} is already ${row.state}.`,
+                message: `Task ${name(row)} is ${row.state}: it asks nothing to decide now.`,
                 state: row.state,
               });
-            if (input.kind === "reopen" && row.state !== "failed") return yield* notFailed(row);
-            if (row.revision !== input.expectedRevision)
-              return yield* new E.RevisionConflict({
-                message: `This task changed. Read it again before ${input.kind === "cancel" ? "canceling" : "reopening"}.`,
-              });
-            const person =
-              (yield* tx.person(access.principalKey)) ??
-              (yield* TalkTo.addPerson(tx, access, profile, personId, Model.iso(at)));
-            const channelId = settings.channelId;
-            if (channelId === null) return yield* Effect.die("A board with tasks has no channel");
-            const common = {
-              row,
-              sender: person,
-              actor: { kind: "person", id: person.id },
-              reason: "by_person",
-              channelId,
-              metered: false,
-              at,
-            } as const;
-            const done =
-              input.kind === "cancel"
+            const answers = row.blockKind === "needs_input";
+            if (answers !== (input.decision === "answer"))
+              return yield* invalid(
+                answers
+                  ? `Task ${name(row)} asks for an answer: decide with answer and its text in note.`
+                  : `Task ${name(row)} asks for approval: decide with approve or decline.`,
+              );
+          }
+          if (row.revision !== input.expectedRevision)
+            return yield* new E.RevisionConflict({
+              message: `This task changed. Read it again before ${{ cancel: "canceling", reopen: "reopening", decide: "deciding" }[input.kind]}.`,
+            });
+          const person =
+            (yield* tx.person(access.principalKey)) ??
+            (yield* TalkTo.addPerson(tx, access, profile, personId, Model.iso(at)));
+          const channelId = settings.channelId;
+          if (channelId === null) return yield* Effect.die("A board with tasks has no channel");
+          const common = {
+            row,
+            sender: person,
+            actor: { kind: "person", id: person.id },
+            reason: "by_person",
+            channelId,
+            metered: false,
+            at,
+          } as const;
+          const done =
+            input.kind === "cancel"
+              ? {
+                  ...(yield* cancelRow(tx, box, access, {
+                    ...common,
+                    body: input.reason ?? null,
+                  })),
+                  reopened: null,
+                }
+              : input.kind === "reopen"
                 ? {
-                    ...(yield* cancelRow(tx, box, access, {
+                    ...(yield* reopenRow(tx, box, access, {
                       ...common,
-                      body: input.reason ?? null,
+                      body: input.note ?? null,
                     })),
-                    reopened: null,
+                    canceled: [],
                   }
                 : {
-                    ...(yield* reopenRow(tx, box, access, { ...common, body: input.note ?? null })),
+                    ...(yield* decideRow(tx, box, access, {
+                      row,
+                      sender: person,
+                      decision: input.decision,
+                      body: input.note ?? null,
+                      channelId,
+                      at,
+                    })),
                     canceled: [],
+                    reopened: null,
                   };
-            yield* record(tx, access, input.requestKey, "person", inputHash, done.after, at);
-            return {
-              outcome: {
-                data: {
-                  task: yield* View.one(tx, place(access, origin), done.after),
-                  changed: true,
-                  canceled: done.canceled.slice(0, T.maxListed).map(View.summary),
-                  ...present(
-                    "reopened",
-                    done.reopened?.slice(0, T.maxListed).map(View.summary) ?? null,
-                  ),
-                },
-                included: done.message?.included ?? { participants: [], conversations: [] },
-              } satisfies M.Outcome<T.PersonResult>,
-              message: done.message,
-            };
-          }),
+          yield* record(tx, access, input.requestKey, "person", inputHash, done.after, at);
+          return {
+            outcome: {
+              data: {
+                task: yield* View.one(tx, place(access, origin), done.after),
+                changed: true,
+                canceled: done.canceled.slice(0, T.maxListed).map(View.summary),
+                ...present(
+                  "reopened",
+                  done.reopened?.slice(0, T.maxListed).map(View.summary) ?? null,
+                ),
+              },
+              included: done.message?.included ?? { participants: [], conversations: [] },
+            } satisfies M.Outcome<T.PersonResult>,
+            message: done.message,
+          };
+        }),
       ).pipe(
         // A person's note is never metered, so the meter is never asked for capacity here.
         Effect.catchTag("CapacityRequired", () => Effect.die("A person's note was metered")),
@@ -1995,10 +2138,17 @@ export const layer = Layer.effect(
       yield* announce(box, result.message === null ? [] : [result.message]);
       return result.outcome;
     });
+    // Only a decision is refused for its input; a cancel or reopen never is.
     const cancel: Interface["cancel"] = (access, profile, taskId, input, origin) =>
-      personAction(access, profile, taskId, { kind: "cancel", ...input }, origin);
+      personAction(access, profile, taskId, { kind: "cancel", ...input }, origin).pipe(
+        Effect.catchTag("InvalidInput", () => Effect.die("A cancel was refused for its input")),
+      );
     const reopen: Interface["reopen"] = (access, profile, taskId, input, origin) =>
-      personAction(access, profile, taskId, { kind: "reopen", ...input }, origin);
+      personAction(access, profile, taskId, { kind: "reopen", ...input }, origin).pipe(
+        Effect.catchTag("InvalidInput", () => Effect.die("A reopen was refused for its input")),
+      );
+    const decide: Interface["decide"] = (access, profile, taskId, input, origin) =>
+      personAction(access, profile, taskId, { kind: "decide", ...input }, origin);
 
     const setBoard: Interface["setBoard"] = Effect.fn("Board.setBoard")(
       function* (access, profile, input) {
@@ -2186,6 +2336,7 @@ export const layer = Layer.effect(
       boardTask,
       cancel,
       reopen,
+      decide,
       setBoard,
       tick,
       nextDue,

@@ -121,6 +121,14 @@ const attemptsJson = (
 ) => JSON.stringify(attempts.map((item) => [item.taskId, item.epoch]));
 const countRow = Schema.Struct({ count: M.Count });
 const json = (values: ReadonlyArray<string>) => JSON.stringify(values);
+const needsGroupRow = Schema.Struct({
+  id: T.TaskId,
+  askKey: Schema.NullOr(Schema.String),
+  kind: Schema.String,
+  count: M.Count,
+  oldestAt: M.Count,
+  askers: Schema.fromJsonString(Schema.Array(M.ParticipantId)),
+});
 
 /** The SQLite board store over the session's statement helpers. */
 export const make = ({ execute, all, one, allocateSequence }: Helpers): Store.BoardStore => {
@@ -780,7 +788,7 @@ export const make = ({ execute, all, one, allocateSequence }: Helpers): Store.Bo
         Effect.asVoid,
       ),
     summary: Effect.fnUntraced(function* (now) {
-      const all = yield* counts();
+      const totals = yield* counts();
       const stalled = yield* count(`SELECT COUNT(*) AS count FROM tasks t WHERE ${stalledSql}`, [
         now,
       ]);
@@ -804,13 +812,35 @@ export const make = ({ execute, all, one, allocateSequence }: Helpers): Store.Bo
       const failedRows = yield* tasks(
         "WHERE t.state='failed' ORDER BY t.finished_at DESC, t.number DESC LIMIT 3",
       );
+      // A task without an ask key is a row of its own. With MIN(), SQLite takes the bare id from
+      // the row holding the minimum: each group's oldest ask.
+      const groups = yield* all(
+        needsGroupRow,
+        `SELECT id, block_key AS askKey, block_kind AS kind, COUNT(*) AS count,
+           MIN(blocked_at) AS oldestAt, json_group_array(DISTINCT blocked_by_participant_id) AS askers
+         FROM tasks WHERE state='blocked' GROUP BY COALESCE(block_key, id), block_kind
+         ORDER BY oldestAt, id LIMIT 3`,
+      );
+      const firsts = yield* tasks("WHERE t.id IN (SELECT value FROM json_each(?))", [
+        json(groups.map((group) => group.id)),
+      ]);
+      const needs = groups.flatMap((group) => {
+        const first = firsts.find((row) => row.id === group.id);
+        return first === undefined ? [] : [{ ...group, first }];
+      });
+      const needsRows = yield* count(
+        `SELECT COUNT(*) AS count FROM (SELECT 1 FROM tasks WHERE state='blocked'
+         GROUP BY COALESCE(block_key, id), block_kind)`,
+      );
       return {
-        counts: all,
+        counts: totals,
         stalled,
         finishedSince,
         agents: agents ?? { total: 0, working: 0, stalled: 0 },
         stalledRows,
         failedRows,
+        needs,
+        needsRows,
       };
     }),
     version: Effect.fnUntraced(function* (now) {
