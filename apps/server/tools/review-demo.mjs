@@ -15,7 +15,9 @@ import { rpc } from "../test/mcp-wire.mjs";
 
   One server holds a review in each state: in review untouched, in review under discussion (with
   Alice's unsubmitted drafts), changes requested, revised to version 2 with carried and outdated
-  comments, approved and withdrawn, and an HTML site of three linked pages revised to version 2.
+  comments, approved and withdrawn, an HTML site of three linked pages revised to version 2, a docs
+  site of 30 pages in folders with pictures and comments on elements and picture regions (revised to
+  version 2, Alice's drafts on it), and one HTML page on its own.
   Two agents (Atlas writes, Cedar reviews) work over MCP; Alice is the person. The server's Board
   is on: Cedar's task T-1 is blocked for approval by Atlas, and the in-review document "Drop the
   legacy sessions table" decides it, so approving that review unblocks the task.
@@ -246,15 +248,12 @@ Turn off \`/v1/export\` on March 1. Customers move to the bulk export API.
 - Add a deprecation header to every response from today.
 `;
 
-/** A small PNG: a 120×32 banner, drawn here so the site carries a real image. */
-const banner = () => {
-  const width = 120;
-  const height = 32;
+/** A PNG of `width` × `height` whose pixel at (x, y) is `paint(x, y)`, as [r, g, b]. */
+const png = (width, height, paint) => {
   const rows = [];
   for (let y = 0; y < height; y++) {
-    const row = [0];
-    for (let x = 0; x < width; x++) row.push(40 + x, 20 + y * 4, 160, 255);
-    rows.push(...row);
+    rows.push(0);
+    for (let x = 0; x < width; x++) rows.push(...paint(x, y), 255);
   }
   const crc = (bytes) => {
     let c = ~0;
@@ -283,6 +282,8 @@ const banner = () => {
     chunk("IEND", Buffer.alloc(0)),
   ]);
 };
+/** A small PNG: a 120×32 banner, so the site carries a real image. */
+const banner = () => png(120, 32, (x, y) => [40 + x, 20 + y * 4, 160]);
 const portalPage = (title, body) => `<!doctype html>
 <html lang="en">
 <head>
@@ -546,6 +547,306 @@ await tool("revise_review_doc", {
   note: "Fix the key expiry",
 });
 
+// 8. A docs site of 30 pages in folders, with a raster chart, an inline SVG diagram and an SVG
+//    picture. Cedar comments on text across files; Alice comments on elements and on regions of
+//    the pictures and submits; version 2 redraws the chart, so its region comment is outdated
+//    while the diagram's element comment is carried. Alice then leaves drafts on version 2.
+/** A bar chart: requests a second for each of eight regions, on a white ground with grid lines. */
+const chart = (heights) =>
+  png(640, 320, (x, y) => {
+    const bar = Math.floor((x - 40) / 72);
+    const inBar = x >= 40 && bar < heights.length && (x - 40) % 72 < 52;
+    if (inBar && y >= 300 - heights[bar] && y < 300)
+      return bar === 5 ? [220, 80, 60] : [70, 90, 200];
+    if (y === 300 || (y % 60 === 0 && x >= 40)) return [210, 210, 214];
+    return [255, 255, 255];
+  });
+const flowSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="560" height="200" viewBox="0 0 560 200">
+<rect width="560" height="200" fill="#f6f6fb"/>
+<g font-family="system-ui, sans-serif" font-size="15" text-anchor="middle">
+<rect x="20" y="70" width="140" height="60" rx="8" fill="#e3e7ff" stroke="#4b5bd6"/><text x="90" y="105">Request</text>
+<rect x="210" y="70" width="140" height="60" rx="8" fill="#fff3d6" stroke="#c98a00"/><text x="280" y="105">Rate limit</text>
+<rect x="400" y="70" width="140" height="60" rx="8" fill="#dff5e3" stroke="#2f8a43"/><text x="470" y="105">Handler</text>
+<path d="M160 100h46M350 100h46" stroke="#555" stroke-width="2" marker-end="url(#a)"/>
+</g>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="#555"/></marker></defs>
+</svg>
+`;
+const architecture = `<svg id="architecture" viewBox="0 0 640 260" width="640" height="260" role="img" aria-label="How a request reaches a region">
+<rect width="640" height="260" fill="#fbfbfd" stroke="#ddd"/>
+<g id="arch-edge" class="node"><rect x="20" y="100" width="130" height="56" rx="8" fill="#e3e7ff" stroke="#4b5bd6"/><text x="85" y="133" text-anchor="middle">Edge</text></g>
+<g id="arch-gateway" class="node"><rect x="200" y="100" width="130" height="56" rx="8" fill="#fff3d6" stroke="#c98a00"/><text x="265" y="133" text-anchor="middle">Gateway</text></g>
+<g id="arch-us" class="node"><rect x="400" y="30" width="200" height="56" rx="8" fill="#dff5e3" stroke="#2f8a43"/><text x="500" y="63" text-anchor="middle">Region us-east-1</text></g>
+<g id="arch-eu" class="node"><rect x="400" y="170" width="200" height="56" rx="8" fill="#dff5e3" stroke="#2f8a43"/><text x="500" y="203" text-anchor="middle">Region eu-west-1</text></g>
+<path d="M150 128h46M330 120l66-44M330 136l66 52" stroke="#666" stroke-width="2" fill="none"/>
+</svg>`;
+const docsPages = [
+  [
+    "index.html",
+    "Platform docs",
+    "Start here: the guides, the API reference, the runbooks and the design notes.",
+  ],
+  [
+    "changelog.html",
+    "Changelog",
+    "Version 4.2 adds regional sessions. Version 4.1 retired the export API.",
+  ],
+  [
+    "guide/overview.html",
+    "Overview",
+    "Every request passes the rate limiter before a handler sees it.",
+  ],
+  [
+    "guide/install.html",
+    "Install",
+    "Install the client with your package manager, then set PLATFORM_KEY.",
+  ],
+  [
+    "guide/auth.html",
+    "Authentication",
+    "Send the key in the Authorization header. Keys are scoped to one server.",
+  ],
+  ["guide/quickstart.html", "Quickstart", "Create a key, call ping, then list your projects."],
+  [
+    "guide/errors.html",
+    "Errors",
+    "Every error has a code, a message and a request ID to quote to support.",
+  ],
+  [
+    "guide/pagination.html",
+    "Pagination",
+    "Lists return a cursor. Pass it back to read the next page.",
+  ],
+  ["guide/webhooks.html", "Webhooks", "Webhooks retry with backoff for 24 hours, then stop."],
+  ["guide/limits.html", "Limits", "Each key may send 600 requests a minute and 20 at once."],
+  ["api/projects.html", "Projects", "GET /v1/projects lists the projects the key can read."],
+  ["api/members.html", "Members", "POST /v1/members invites a person by email."],
+  ["api/keys.html", "Keys", "Keys expire after 90 days. Rotate them with POST /v1/keys/rotate."],
+  ["api/events.html", "Events", "GET /v1/events streams events as they happen."],
+  ["api/exports.html", "Exports", "Bulk exports replace the retired export API."],
+  ["api/billing.html", "Billing", "Invoices are issued on the first of the month."],
+  ["api/search.html", "Search", "Search indexes refresh within a minute of a change."],
+  ["api/audit.html", "Audit log", "The audit log keeps every change for 400 days."],
+  ["api/v1/legacy.html", "Legacy v1", "Version 1 endpoints answer until June, then return 410."],
+  ["api/v1/migration.html", "Migrating from v1", "Replace /v1/export with the bulk export API."],
+  ["ops/runbooks/oncall.html", "On-call", "The on-call acknowledges a page within 5 minutes."],
+  [
+    "ops/runbooks/rollback.html",
+    "Rollback",
+    "Roll back by redeploying the previous build from the release page.",
+  ],
+  [
+    "ops/runbooks/failover.html",
+    "Region failover",
+    "Fail over by draining the region at the gateway.",
+  ],
+  [
+    "ops/runbooks/incidents.html",
+    "Incidents",
+    "Open an incident channel for any outage longer than 10 minutes.",
+  ],
+  ["ops/dashboards.html", "Dashboards", "Throughput by region, a minute at a time."],
+  ["ops/alerts.html", "Alerts", "Alerts page the on-call only when a person must act."],
+  [
+    "design/architecture.html",
+    "Architecture",
+    "A request reaches a region through the edge and the gateway.",
+  ],
+  ["design/sessions.html", "Sessions", "Sessions live in the region that created them."],
+  ["design/storage.html", "Storage", "Each region keeps its own copy of the project tables."],
+  [
+    "design/decisions.html",
+    "Decisions",
+    "We chose regional sessions over a global store for latency.",
+  ],
+];
+const docsNav = [
+  ["index.html", "Home"],
+  ["guide/overview.html", "Guide"],
+  ["api/projects.html", "API"],
+  ["ops/dashboards.html", "Operations"],
+  ["design/architecture.html", "Design"],
+];
+const docsExtra = {
+  "guide/overview.html": `<figure><img id="flow" src="../assets/img/flow.svg" alt="Request flow" width="560" height="200"><figcaption>Request, rate limit, handler.</figcaption></figure>`,
+  "ops/dashboards.html": `<figure><img id="throughput" src="../assets/img/throughput.png" alt="Throughput by region" width="640" height="320"><figcaption>Requests a second by region. eu-west-1 is the red bar.</figcaption></figure>
+<p>The red bar is above its limit at peak.</p>`,
+  "design/architecture.html": `${architecture}<p>The gateway picks the region from the session.</p>`,
+  "guide/limits.html": `<table><tr><th>Plan</th><th>Requests a minute</th></tr><tr><td>Free</td><td>600</td></tr><tr><td>Team</td><td>6000</td></tr></table>`,
+};
+const docsPage = (path, title, lead) => {
+  const up = "../".repeat(path.split("/").length - 1);
+  const nav = docsNav.map(([href, name]) => `<a href="${up}${href}">${name}</a>`).join(" ");
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>${title} · Platform docs</title>
+<link rel="stylesheet" href="${up}assets/style.css"></head>
+<body>
+<header class="top"><b>Platform docs</b><nav>${nav}</nav></header>
+<main>
+<h1>${title}</h1>
+<p>${lead}</p>
+${docsExtra[path] ?? ""}
+<button type="button" class="copy" onclick="this.textContent='Copied'">Copy link</button>
+</main>
+</body>
+</html>
+`;
+};
+const docsSite = (heights) => ({
+  entry: "index.html",
+  files: [
+    ...docsPages.map(([path, title, lead]) => ({ path, text: docsPage(path, title, lead) })),
+    {
+      path: "assets/style.css",
+      text: `body { font: 16px/1.55 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fff; }
+.top { display: flex; gap: 24px; align-items: center; padding: 12px 24px; background: #12324d; color: #fff; }
+.top a { color: #cfe3ff; margin-right: 14px; }
+main { max-width: 760px; padding: 12px 24px 48px; }
+figure { margin: 20px 0; } img, svg { max-width: 100%; height: auto; }
+table { border-collapse: collapse; } td, th { border: 1px solid #ddd; padding: 4px 10px; }
+.copy { margin-top: 16px; padding: 4px 12px; }
+`,
+    },
+    { path: "assets/img/throughput.png", base64: chart(heights).toString("base64") },
+    { path: "assets/img/flow.svg", text: flowSvg },
+  ],
+});
+/** The viewer's record of an element, as the review frame writes it for a pinned element. */
+const pinned = (label, selector, tagName, context = {}) =>
+  JSON.stringify({
+    originalText: label,
+    htmlAnchor: { selector, tagName },
+    elementContext: { tag: tagName, ...context },
+  });
+const docs = (
+  await tool("publish_review_doc", {
+    participantId: atlas,
+    requestKey: randomUUID(),
+    target: { kind: "channel", name: "General" },
+    title: "Platform docs site",
+    site: docsSite([120, 160, 140, 200, 90, 260, 150, 110]),
+  })
+).review;
+await review(docs.id, cedar, {
+  comments: [
+    {
+      page: "guide/webhooks.html",
+      quote: "Webhooks retry with backoff for 24 hours, then stop.",
+      body: "Say what happens to the event after that: is it kept anywhere?",
+    },
+    {
+      page: "api/keys.html",
+      quote: "Keys expire after 90 days.",
+      body: "Link the rotation guide from here.",
+    },
+    {
+      page: "ops/runbooks/oncall.html",
+      quote: "The on-call acknowledges a page within 5 minutes.",
+      body: "Five minutes at night is optimistic. Say 15 off hours.",
+    },
+    {
+      page: "design/decisions.html",
+      quote: "We chose regional sessions over a global store for latency.",
+      body: "Add the numbers behind this.",
+    },
+  ],
+  decision: "request_changes",
+  summary: "Mostly right; four places need a line more.",
+});
+const regionLabel = (box, name) => `Region ${box.w} × ${box.h} px at ${box.x}, ${box.y} of ${name}`;
+const peak = { x: 400, y: 30, w: 80, h: 280, naturalWidth: 640, naturalHeight: 320 };
+const throughputImg = {
+  selector: "#throughput",
+  tag: "img",
+  src: "assets/img/throughput.png",
+};
+await draft(docs.id, 1, "Box · “Gateway”", "Does the gateway keep any state? Say it does not.", {
+  page: "design/architecture.html",
+  htmlAnchor: pinned("Box · “Gateway”", "#arch-gateway", "g", { name: "Gateway" }),
+  target: { kind: "element", element: { selector: "#arch-gateway", tag: "g", text: "Gateway" } },
+});
+await draft(
+  docs.id,
+  1,
+  regionLabel(peak, "throughput.png"),
+  "This bar is over the limit: mark the limit line on the chart.",
+  {
+    page: "ops/dashboards.html",
+    htmlAnchor: pinned("Image · throughput.png", "#throughput", "img", {
+      name: "Throughput by region",
+      attrs: [["src", "../assets/img/throughput.png"]],
+    }),
+    target: { kind: "region", element: throughputImg, box: peak },
+  },
+);
+await draft(docs.id, 1, "Image · throughput.png", "Label the axes.", {
+  page: "ops/dashboards.html",
+  htmlAnchor: pinned("Image · throughput.png", "#throughput", "img", {
+    name: "Throughput by region",
+    attrs: [["src", "../assets/img/throughput.png"]],
+  }),
+  target: { kind: "element", element: throughputImg },
+});
+await submit(docs.id, 1, "comment", "Notes on the diagram and the chart.");
+await tool("revise_review_doc", {
+  participantId: atlas,
+  requestKey: randomUUID(),
+  reviewId: docs.id,
+  site: docsSite([120, 160, 140, 200, 90, 180, 150, 110]),
+  note: "Redraw the throughput chart with the new peak",
+});
+// Alice's drafts on version 2: an element of the SVG picture, a region of it, and words.
+const flowImg = { selector: "#flow", tag: "img", src: "assets/img/flow.svg" };
+const flowAnchor = pinned("Image · flow.svg", "#flow", "img", {
+  name: "Request flow",
+  attrs: [["src", "../assets/img/flow.svg"]],
+});
+const limiter = { x: 210, y: 70, w: 140, h: 60, naturalWidth: 560, naturalHeight: 200 };
+await draft(docs.id, 2, regionLabel(limiter, "flow.svg"), "Name the limiter: is it per key?", {
+  page: "guide/overview.html",
+  htmlAnchor: flowAnchor,
+  target: { kind: "region", element: flowImg, box: limiter },
+});
+await draft(docs.id, 2, "Button · “Copy link”", "This button does nothing in the docs build.", {
+  page: "guide/install.html",
+  htmlAnchor: pinned("Button · “Copy link”", "button.copy", "button", { name: "Copy link" }),
+  target: {
+    kind: "element",
+    element: { selector: "button.copy", tag: "button", text: "Copy link" },
+  },
+});
+await draft(
+  docs.id,
+  2,
+  "Each key may send 600 requests a minute and 20 at once.",
+  "Is 20 at once per key or per server?",
+  { page: "guide/limits.html" },
+);
+
+// 9. One HTML page on its own: no file tree, no steps.
+const statusPage = (
+  await tool("publish_review_doc", {
+    participantId: atlas,
+    requestKey: randomUUID(),
+    target: { kind: "channel", name: "General" },
+    title: "Status page banner",
+    site: {
+      entry: "index.html",
+      files: [
+        {
+          path: "index.html",
+          text: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Status</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0}.banner{background:#fff3d6;padding:16px 24px;border-bottom:1px solid #e0c070}main{padding:24px}</style></head>
+<body><div class="banner" id="banner"><b>Degraded:</b> eu-west-1 answers slowly. We are on it.</div>
+<main><h1>Platform status</h1><p>All other regions are working normally.</p><button type="button">Subscribe to updates</button></main></body></html>
+`,
+        },
+      ],
+    },
+  })
+).review;
+
 // A task waiting for approval through a review: Cedar files it, Atlas claims it and publishes the
 // plan for it, which blocks the task until the review is approved.
 const [dropTask] = (
@@ -604,6 +905,8 @@ const reviews = [
   checklist,
   sunset,
   portalReview,
+  docs,
+  statusPage,
   dropReview,
 ].map((item) => ({
   id: item.id,
