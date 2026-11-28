@@ -99,7 +99,7 @@ test("the header names the task a review approves, links to it and says where it
   const waiting = html(task);
   assert.ok(waiting.includes('href="https://talkto.test/app/shared/s/board/T-7" target="_top"'));
   assert.ok(waiting.includes(">T-7 Drop the legacy table</a>"));
-  assert.ok(waiting.includes("<span>Blocked</span>"));
+  assert.ok(waiting.includes("<span>Needs you</span>"), "the state as the Board names it");
   assert.ok(waiting.includes("Approving this review approves the task"));
   assert.ok(
     html({ ...task, state: "ready", approval: "approved" }).includes(
