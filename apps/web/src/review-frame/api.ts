@@ -20,7 +20,7 @@ const decodeKept = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String
 /** Values the page collected, parsed by the route's input schema; absent optional values are left out. */
 const parsed = <S extends Schema.ConstraintDecoder<unknown, never>>(
   schema: S,
-  values: Readonly<Record<string, string | number | undefined>>,
+  values: Readonly<Record<string, string | number | RV.CommentTarget | undefined>>,
 ): S["Type"] => {
   const result = Schema.decodeUnknownResult(schema)(
     Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)),
@@ -43,6 +43,8 @@ export interface NewComment {
   /** On an HTML version: the page, and the viewer's anchor as JSON. */
   readonly page: string | undefined;
   readonly htmlAnchor: string | undefined;
+  /** A comment on an element or a picture's region; `quote` is then its label. */
+  readonly target: RV.CommentTarget | undefined;
   readonly body: string;
 }
 

@@ -1,5 +1,5 @@
 import type { ForwardRefExoticComponent, RefAttributes } from "react";
-import type { Annotation, Block, EditorMode } from "../types";
+import type { Annotation, Block, EditorMode, HostDraft } from "../types";
 export interface ViewerProps {
   blocks: Block[];
   markdown: string;
@@ -17,6 +17,7 @@ export interface ViewerProps {
   stickyActions?: boolean;
   showDemoBadge?: boolean;
   maxWidth?: number | null;
+  onHostDraft?: ((draft: HostDraft | null) => void) | undefined;
 }
 /** What a host can ask of a mounted viewer. */
 export interface ViewerHandle {

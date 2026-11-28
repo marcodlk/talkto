@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Schema } from "effect";
 import * as RV from "@talkto/api/reviews";
 import {
   HtmlViewer,
-  buildPersistedHtmlAnchor,
   projectHostThreads,
   type HtmlViewerFrame,
 } from "@plannotator/ui/components/html-viewer";
-import { AnnotationType, type Annotation } from "@plannotator/ui/types";
+import type { HostDraft } from "@plannotator/ui/types";
 // The annotation bridge, served from TalkTo's own origin: the page frame loads it by address.
 import bridgeScriptUrl from "@plannotator/ui/components/html-viewer/bridge-script.asset.js?url";
-import { keepFrame, pageHtml, type NewComment } from "./api.js";
+import { keepFrame, pageHtml } from "./api.js";
 import { linkTarget } from "./links.js";
+import { pendingOf, type Pending } from "./targets.js";
+import type { Spot } from "./surface.js";
+import type { Mode, Preset } from "./bar.js";
 
 /*
   One page of an HTML version in the document viewer. The page's HTML comes from the version's
@@ -20,12 +22,34 @@ import { linkTarget } from "./links.js";
   route's policy: nothing from other hosts, no connections. The frame is sandboxed with scripts
   and dialogs only (the viewer's default), so the page runs as an opaque origin.
 
-  Comments are text selections ("drag"): each keeps its page, its quote, and the viewer's anchor
-  (`buildPersistedHtmlAnchor`), which the viewer uses to draw it again (`projectHostThreads`).
-  A link to another page of the version opens it here; a link elsewhere is not followed.
+  Annotate mode pins what is clicked: any element, a picture, a node of an inline SVG diagram
+  (pinpoint: an outline and a label on hover). Interact mode leaves the page alone: links, tabs and
+  forms work. Selecting words works in both. The viewer hands every pin and selection to the
+  review (`onHostDraft`), which opens its own composer beside it.
+
+  The page lays out at the width of the chosen preset (Fit: the space there is) and is scaled down
+  to fit when that is wider than the space, so a 1280-pixel layout is seen whole.
 */
 
-const maxAnchorBytes = 16_384;
+/** What the reader picked on the page: a selection or a pin, to compose on. */
+export interface Picked {
+  readonly pending: Pending;
+  readonly intent: "selection" | "compose";
+  readonly at: Spot;
+  /** Drop the viewer's pending highlight or pin. */
+  readonly cancel: () => void;
+}
+
+const BridgeRect = Schema.Struct({
+  type: Schema.Literal("plannotator-bridge-selection"),
+  rect: Schema.Struct({
+    top: Schema.Number,
+    left: Schema.Number,
+    width: Schema.Number,
+    height: Schema.Number,
+  }),
+});
+const isBridgeRect = Schema.is(BridgeRect);
 
 export function SiteDocument({
   filesUrl,
@@ -37,10 +61,15 @@ export function SiteDocument({
   name,
   writable,
   selected,
+  mode,
+  preset,
   onSelect,
   onOpenPage,
   onNote,
-  onComment,
+  onMode,
+  onStep,
+  onPicked,
+  guarded,
 }: {
   readonly filesUrl: string;
   readonly files: ReadonlyArray<string>;
@@ -51,10 +80,16 @@ export function SiteDocument({
   readonly name: (id: string | undefined) => string;
   readonly writable: boolean;
   readonly selected: string | null;
+  readonly mode: Mode;
+  readonly preset: Preset;
   readonly onSelect: (id: string | null) => void;
   readonly onOpenPage: (path: string, hash?: string) => void;
   readonly onNote: (note: string | null) => void;
-  readonly onComment: (comment: Omit<NewComment, "version">) => void;
+  readonly onMode: (mode: Mode | "toggle") => void;
+  readonly onStep: (direction: 1 | -1) => void;
+  readonly onPicked: (picked: Picked | null) => void;
+  /** Whether a click-away just closed or nudged a surface: a pin or link it made is dropped. */
+  readonly guarded: () => boolean;
 }) {
   const [html, setHtml] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -101,7 +136,68 @@ export function SiteDocument({
       ]),
     [threads, drafts, name],
   );
+
+  // The layout width and the scale that fits it in the space there is.
+  const host = useRef<HTMLDivElement>(null);
+  const [space, setSpace] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const el = host.current;
+    if (el === null) return;
+    const measure = () => setSpace({ width: el.clientWidth, height: el.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const layoutWidth = preset === "fit" ? space.width : Number(preset);
+  const scale = preset === "fit" || space.width === 0 ? 1 : Math.min(1, space.width / layoutWidth);
+
+  // Where the bridge last reported a selection or pin, in this window's pixels: the viewer's
+  // report to the review carries no position, and the composer opens beside it.
+  const lastRect = useRef<Spot | null>(null);
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  useEffect(() => {
+    const listen = (event: MessageEvent<unknown>) => {
+      const frame = host.current?.querySelector("iframe");
+      if (frame === null || frame === undefined || event.source !== frame.contentWindow) return;
+      if (!isBridgeRect(event.data)) return;
+      const box = frame.getBoundingClientRect();
+      const s = scaleRef.current;
+      const r = event.data.rect;
+      lastRect.current = {
+        left: box.left + r.left * s,
+        top: box.top + r.top * s,
+        right: box.left + (r.left + r.width) * s,
+        bottom: box.top + (r.top + r.height) * s,
+      };
+    };
+    // Capture: ahead of the viewer's own listener, which reports the draft at once.
+    window.addEventListener("message", listen, true);
+    return () => window.removeEventListener("message", listen, true);
+  }, []);
+  const hostDraft = (draft: HostDraft | null) => {
+    if (draft === null) {
+      onPicked(null);
+      return;
+    }
+    const pending = pendingOf(draft.annotation, draft.label, page, files);
+    if (pending === null || guarded()) {
+      draft.cancel();
+      return;
+    }
+    const frame = host.current?.getBoundingClientRect();
+    const corner = { left: (frame?.left ?? 0) + 24, top: (frame?.top ?? 0) + 24 };
+    onPicked({
+      pending,
+      intent: draft.intent,
+      at: lastRect.current ?? { ...corner, right: corner.left, bottom: corner.top },
+      cancel: draft.cancel,
+    });
+  };
+
   const openLink = (href: string, frame?: HtmlViewerFrame) => {
+    if (guarded()) return;
     const target = linkTarget(href, page, files);
     if (target.kind === "page") onOpenPage(target.path, target.hash);
     else if (target.kind === "same") frame?.reload(target.search, target.hash);
@@ -114,50 +210,59 @@ export function SiteDocument({
             : `This version has no page ${target.path}.`,
       );
   };
-  if (failed !== null)
-    return (
-      <p className="rf-error" role="alert">
-        {failed}
-      </p>
-    );
-  if (html === null) return <p className="rf-status">Loading the page…</p>;
   return (
-    <div className="rf-site">
-      <HtmlViewer
-        rawHtml={html}
-        title={`Page ${page}`}
-        frameUrl={frameUrl}
-        bridgeScriptUrl={bridgeScriptUrl}
-        onOpenLink={openLink}
-        {...(fragment === undefined ? {} : { initialFragment: fragment })}
-        annotations={annotations}
-        onAddAnnotation={(annotation: Annotation) => {
-          if (annotation.type !== AnnotationType.COMMENT || !annotation.text) return;
-          const quote = annotation.originalText.trim();
-          if (quote === "") return;
-          const { anchor } = buildPersistedHtmlAnchor(annotation, {
-            maxBytes: maxAnchorBytes,
-            maxTargets: 0,
-          });
-          onComment({
-            quote,
-            prefix: undefined,
-            suffix: undefined,
-            page,
-            htmlAnchor: JSON.stringify(anchor),
-            body: annotation.text,
-          });
-        }}
-        onSelectAnnotation={onSelect}
-        selectedAnnotationId={selected}
-        mode="comment"
-        // Comments on selected text only: TalkTo keeps a quote with every comment.
-        inputMethod="drag"
-        readOnly={!writable}
-        allowCommentImages={false}
-        maxAdditionalTargets={0}
-        maxWidth={null}
-      />
+    <div ref={host} className="rv-site" data-preset={preset}>
+      {failed !== null ? (
+        <p className="rf-error" role="alert">
+          {failed}
+        </p>
+      ) : html === null ? (
+        <p className="rf-status">Loading the page…</p>
+      ) : (
+        <div
+          className="rv-site-layout"
+          style={
+            preset === "fit"
+              ? undefined
+              : {
+                  width: layoutWidth,
+                  height: space.height / scale,
+                  transform: `scale(${scale})`,
+                  left: Math.max(0, (space.width - layoutWidth * scale) / 2),
+                }
+          }
+        >
+          <HtmlViewer
+            rawHtml={html}
+            title={`Page ${page}`}
+            frameUrl={frameUrl}
+            bridgeScriptUrl={bridgeScriptUrl}
+            onOpenLink={openLink}
+            {...(fragment === undefined ? {} : { initialFragment: fragment })}
+            annotations={annotations}
+            // The review saves every comment itself (`onHostDraft`); the viewer only reports.
+            onAddAnnotation={() => undefined}
+            onHostDraft={hostDraft}
+            onSelectAnnotation={onSelect}
+            selectedAnnotationId={selected}
+            mode="comment"
+            inputMethod="pinpoint"
+            annotateModeActive={mode === "annotate"}
+            onAnnotateModeExit={() => onMode("interact")}
+            onAnnotateModeToggle={() => onMode("toggle")}
+            onStep={onStep}
+            stepInInteract
+            pageNavigation
+            readOnly={!writable}
+            allowCommentImages={false}
+            maxAdditionalTargets={0}
+            frameScale={scale}
+            fullViewport
+            hideControls
+            maxWidth={null}
+          />
+        </div>
+      )}
     </div>
   );
 }

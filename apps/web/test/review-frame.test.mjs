@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { createServer as createVite } from "vite";
 
 /*
-  The review frame's pure rules: where a link in an HTML version's page leads, and the comment
-  pane's width limits and keyboard steps. The frame itself is walked in a browser (QA.md).
+  The review frame's pure rules: where a link in an HTML version's page leads, the comment pane's
+  width limits and keyboard steps, the task chip, and the file tree, its counts and its steps. The frame itself is walked in a browser (QA.md).
 */
 
 const load = async (t, path) => {
@@ -79,10 +79,10 @@ test("the keyboard moves the boundary in steps, and Home and End go to the limit
   assert.equal(keyedPane("Enter", false, 400, 1440), null);
 });
 
-test("the header names the task a review approves, links to it and says where its approval stands", async (t) => {
+test("the bar's task chip names the task a review approves, links to it and says where its approval stands", async (t) => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { TaskLine } = await load(t, "/src/review-frame/task-line.tsx");
+  const { TaskChip } = await load(t, "/src/review-frame/bar.tsx");
   const task = {
     id: "8f4a3a51-1c39-4a3b-9b8e-1f0f8a3e2c11",
     number: 7,
@@ -94,12 +94,13 @@ test("the header names the task a review approves, links to it and says where it
   const names = { "b6a1c0de-0000-4000-8000-000000000001": "Alice" };
   const html = (value) =>
     renderToStaticMarkup(
-      createElement(TaskLine, { task: value, name: (id) => names[id] ?? "Someone" }),
+      createElement(TaskChip, { task: value, name: (id) => names[id] ?? "Someone" }),
     ).replaceAll("<!-- -->", "");
   const waiting = html(task);
   assert.ok(waiting.includes('href="https://talkto.test/app/shared/s/board/T-7" target="_top"'));
-  assert.ok(waiting.includes(">T-7 Drop the legacy table</a>"));
-  assert.ok(waiting.includes("<span>Needs you</span>"), "the state as the Board names it");
+  assert.ok(waiting.includes('title="T-7 Drop the legacy table. Needs you.'));
+  assert.ok(waiting.includes(">T-7<span"));
+  assert.ok(waiting.includes(">Needs you</span>"), "the state as the Board names it");
   assert.ok(waiting.includes("Approving this review approves the task"));
   assert.ok(
     html({ ...task, state: "ready", approval: "approved" }).includes(
@@ -122,4 +123,90 @@ test("the header names the task a review approves, links to it and says where it
   assert.ok(
     html({ ...task, state: "canceled", approval: "ended" }).includes("ended before anyone decided"),
   );
+});
+
+const site = [
+  "index.html",
+  "guide/setup.html",
+  "guide/faq.html",
+  "api/v1/users.html",
+  "api/v1/teams.html",
+  "about.html",
+];
+
+test("the tree groups files by folder, top level first, and the filter keeps matching paths", async (t) => {
+  const { foldersOf, filtered } = await load(t, "/src/review-frame/files.ts");
+  const folders = foldersOf(site);
+  assert.deepEqual(folders, [
+    { path: "", files: ["index.html", "about.html"] },
+    { path: "api/v1", files: ["api/v1/users.html", "api/v1/teams.html"] },
+    { path: "guide", files: ["guide/setup.html", "guide/faq.html"] },
+  ]);
+  assert.deepEqual(filtered(folders, "V1 team"), [
+    { path: "api/v1", files: ["api/v1/teams.html"] },
+  ]);
+  assert.deepEqual(filtered(folders, "  "), folders);
+  assert.deepEqual(filtered(folders, "nothing"), []);
+});
+
+test("each file counts its open comments and comment drafts; folders sum their files", async (t) => {
+  const { foldersOf, fileCounts, countOf, folderCount } = await load(
+    t,
+    "/src/review-frame/files.ts",
+  );
+  const counts = fileCounts(
+    [
+      { page: "guide/faq.html", state: "open" },
+      { page: "guide/faq.html", state: "resolved" },
+      { page: "guide/setup.html", state: "open" },
+      { state: "open" },
+    ],
+    [
+      { page: "guide/faq.html", kind: "comment" },
+      { page: "about.html", kind: "comment" },
+      { page: "about.html", kind: "reply" },
+    ],
+  );
+  assert.deepEqual(countOf(counts, "guide/faq.html"), { open: 1, drafts: 1 });
+  assert.deepEqual(countOf(counts, "about.html"), { open: 0, drafts: 1 });
+  assert.deepEqual(countOf(counts, "index.html"), { open: 0, drafts: 0 });
+  const guide = foldersOf(site).find((folder) => folder.path === "guide");
+  assert.deepEqual(folderCount(counts, guide), { open: 2, drafts: 1 });
+});
+
+test("the steps go through files with comments or drafts in tree order and wrap around", async (t) => {
+  const { foldersOf, fileCounts, stepTargets, stepFrom, stepIndex } = await load(
+    t,
+    "/src/review-frame/files.ts",
+  );
+  const folders = foldersOf(site);
+  const order = folders.flatMap((folder) => folder.files);
+  const counts = fileCounts(
+    [
+      { page: "guide/faq.html", state: "open" },
+      { page: "about.html", state: "open" },
+    ],
+    [{ page: "api/v1/teams.html", kind: "comment" }],
+  );
+  const targets = stepTargets(folders, counts);
+  assert.deepEqual(targets, ["about.html", "api/v1/teams.html", "guide/faq.html"]);
+  assert.equal(stepFrom(order, targets, "about.html", 1), "api/v1/teams.html");
+  assert.equal(stepFrom(order, targets, "guide/faq.html", 1), "about.html");
+  assert.equal(stepFrom(order, targets, "about.html", -1), "guide/faq.html");
+  // From a file without comments: the next target after it in the tree, or the one before it.
+  assert.equal(stepFrom(order, targets, "api/v1/users.html", 1), "api/v1/teams.html");
+  assert.equal(stepFrom(order, targets, "api/v1/users.html", -1), "about.html");
+  assert.equal(stepFrom(order, targets, "guide/setup.html", 1), "guide/faq.html");
+  assert.equal(stepFrom(order, [], "index.html", 1), null);
+  assert.equal(stepIndex(targets, "api/v1/teams.html"), 2);
+  assert.equal(stepIndex(targets, "index.html"), null);
+});
+
+test("a picture's src names a file of the version only when it resolves inside it", async (t) => {
+  const { fileOfSrc } = await load(t, "/src/review-frame/files.ts");
+  const files = ["guide/setup.html", "img/map.png", "guide/shot one.png"];
+  assert.equal(fileOfSrc("../img/map.png", "guide/setup.html", files), "img/map.png");
+  assert.equal(fileOfSrc("shot%20one.png", "guide/setup.html", files), "guide/shot one.png");
+  assert.equal(fileOfSrc("https://example.com/img/map.png", "guide/setup.html", files), null);
+  assert.equal(fileOfSrc("missing.png", "guide/setup.html", files), null);
 });

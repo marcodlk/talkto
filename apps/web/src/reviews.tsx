@@ -1,5 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLinkProps, useNavigate } from "@tanstack/react-router";
+import { Schema } from "effect";
 import type * as P from "@talkto/api/platform";
 import type * as M from "@talkto/api/models";
 import { request } from "./api.js";
@@ -11,10 +14,12 @@ import "./reviews.css";
 
 /*
   A server's document reviews (packages/api/src/reviews.ts): the list, and one review's page. The
-  page embeds the review frame (review-frame.html), which holds the document viewer and its own
+  page covers the whole window and embeds the review frame (review-frame.html), which holds the document viewer and its own
   styles, so nothing the viewer brings reaches the rest of the dashboard.
 */
 
+/** The review frame asking to go back to the list (review-frame/app.tsx). */
+const isBack = Schema.is(Schema.Struct({ type: Schema.Literal("talkto.review.back") }));
 /** How often the list checks for new reviews and changed statuses. */
 const refreshEvery = 10_000;
 const statuses = [
@@ -149,15 +154,30 @@ export function ReviewPage({
   readonly reviewId: M.ReviewId | string;
 }) {
   const path = useServerPath(accountId, serverId);
-  const source = `/review-frame?${new URLSearchParams({ server: serverId, review: reviewId })}`;
-  return (
-    <section className="review-page" aria-label="Review">
-      <p className="review-back">
-        <AppLink path={path} search={{ tab: "reviews" }}>
-          ← All reviews
-        </AppLink>
-      </p>
-      <iframe className="review-frame" title="Review document" src={source} />
-    </section>
+  const navigate = useNavigate();
+  const back = useLinkProps({ to: "/app/$", params: { _splat: path }, search: { tab: "reviews" } });
+  const backHref = back.href ?? "/app";
+  const source = `/review-frame?${new URLSearchParams({ server: serverId, review: reviewId, back: backHref })}`;
+  // The frame's back arrow asks here, so the dashboard changes page without loading again.
+  useEffect(() => {
+    const listener = (event: MessageEvent) => {
+      if (event.origin !== location.origin) return;
+      if (isBack(event.data))
+        void navigate({ to: "/app/$", params: { _splat: path }, search: { tab: "reviews" } });
+    };
+    window.addEventListener("message", listener);
+    return () => window.removeEventListener("message", listener);
+  }, [navigate, path]);
+  // The review takes the whole window: no app navigation, sidebar or server header around it. It
+  // sits on the document's body, so no transformed ancestor in the shell can hold it inside.
+  return createPortal(
+    <iframe
+      className="review-frame"
+      title="Review"
+      src={source}
+      // The review has the keyboard as soon as it opens: Cmd+P, [ and ] work at once.
+      onLoad={(event) => event.currentTarget.contentWindow?.focus()}
+    />,
+    document.body,
   );
 }
