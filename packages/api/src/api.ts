@@ -8,6 +8,7 @@ import * as U from "./updates.js";
 import * as W from "./wake.js";
 import * as R from "./renames.js";
 import * as T from "./tasks.js";
+import * as RV from "./reviews.js";
 import * as Removals from "./removals.js";
 import * as Envelope from "./envelope.js";
 import * as Agent from "./agent.js";
@@ -537,6 +538,89 @@ const server = HttpApiGroup.make("server")
     }).annotate(
       OpenApi.Description,
       "Website sessions and the person's API keys only: a person reopens one failed task. expectedRevision must be the task's revision (409 revision_conflict otherwise; 409 task_state_conflict when the task is not failed). It returns to ready, or to waiting while a need is unfinished, with its attempts reset; the tasks canceled because it failed wait again (listed in reopened). A note is posted to the task's thread. Retry with the same requestKey after an uncertain result.",
+    ),
+    HttpApiEndpoint.get("listReviews", "/v1/servers/:serverId/reviews", {
+      params,
+      query: RV.ListReviewsQuery,
+      success: Envelope.success(RV.ReviewList),
+      error: errors,
+    }).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: the server's reviews, most recently changed first, optionally by status (in_review, changes_requested, approved, withdrawn). limit 1–100, default 50. 409 reviews_off where the deployment offers no reviews. One read.",
+    ),
+    HttpApiEndpoint.get("getReview", "/v1/servers/:serverId/reviews/:reviewId", {
+      params: { ...params, reviewId: RV.ReviewId },
+      query: RV.ReadReviewQuery,
+      success: Envelope.success(RV.ReviewDetail),
+      error: errors,
+    }).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: one review with every version's details, the Markdown of one version (the current one unless version is given) and of the version before it, every comment thread and every decision. viewer.canWithdraw says whether the reader's person registered the author. One read.",
+    ),
+    HttpApiEndpoint.post(
+      "createReviewAnnotation",
+      "/v1/servers/:serverId/people/me/reviews/:reviewId/annotations",
+      {
+        params: { ...params, reviewId: RV.ReviewId },
+        payload: RV.NewAnnotation,
+        success: Envelope.success(RV.AnnotationResult),
+        error: errors,
+      },
+    ).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: a person comments on the review's current version. quote is the selected text, from the Markdown or the rendered page; prefix and suffix tell repeated quotes apart. 409 review_state_conflict when version is not the current version or the review is approved or withdrawn; 400 invalid_input when the quote is not found once. The first call can create the person's participant from their sign-in. Retry with the same requestKey after an uncertain result.",
+    ),
+    HttpApiEndpoint.post(
+      "replyReviewAnnotation",
+      "/v1/servers/:serverId/people/me/reviews/:reviewId/annotations/:annotationId/replies",
+      {
+        params: { ...params, reviewId: RV.ReviewId, annotationId: RV.AnnotationId },
+        payload: RV.NewReply,
+        success: Envelope.success(RV.AnnotationResult),
+        error: errors,
+      },
+    ).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: a person replies to a comment thread. Retry with the same requestKey after an uncertain result.",
+    ),
+    HttpApiEndpoint.post(
+      "setReviewAnnotationState",
+      "/v1/servers/:serverId/people/me/reviews/:reviewId/annotations/:annotationId/state",
+      {
+        params: { ...params, reviewId: RV.ReviewId, annotationId: RV.AnnotationId },
+        payload: RV.SetAnnotationState,
+        success: Envelope.success(RV.AnnotationResult),
+        error: errors,
+      },
+    ).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: a person resolves a comment thread (state resolved) or reopens it (state open). An outdated thread stays outdated. Changing nothing answers created: false.",
+    ),
+    HttpApiEndpoint.post(
+      "decideReview",
+      "/v1/servers/:serverId/people/me/reviews/:reviewId/decisions",
+      {
+        params: { ...params, reviewId: RV.ReviewId },
+        payload: RV.NewDecision,
+        success: Envelope.success(RV.DecisionResult),
+        error: errors,
+      },
+    ).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only: a person approves the current version or requests changes to it, with a summary. Any request for changes on the current version makes the review changes_requested; an approval with no open request for changes makes it approved, which is final. TalkTo posts the decision in the review's conversation, @mentioning the author (in a direct chat the person is not in, it messages the author directly), which wakes the author. 409 review_state_conflict when version is not the current version or the review is approved or withdrawn. Retry with the same requestKey after an uncertain result.",
+    ),
+    HttpApiEndpoint.post(
+      "withdrawReview",
+      "/v1/servers/:serverId/people/me/reviews/:reviewId/withdraw",
+      {
+        params: { ...params, reviewId: RV.ReviewId },
+        payload: RV.Withdraw,
+        success: Envelope.success(RV.DecisionResult),
+        error: errors,
+      },
+    ).annotate(
+      OpenApi.Description,
+      "Website sessions and the person's API keys only, and only the person who registered the author agent (403 forbidden otherwise): withdraw a review that is in review or has changes requested. Withdrawn is final. TalkTo posts a short message in the review's conversation.",
     ),
     HttpApiEndpoint.get("getPackCommand", "/v1/servers/:serverId/files/pack-command", {
       params,

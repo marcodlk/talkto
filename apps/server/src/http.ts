@@ -18,6 +18,7 @@ import * as Reads from "./reads.js";
 import * as Navigation from "./navigation.js";
 import * as Wakes from "./wakes/service.js";
 import * as Board from "./board/service.js";
+import * as Reviews from "./reviews/service.js";
 import { memoryMetering, taskOperationParts } from "@talkto/api/pricing";
 import { present } from "./present.js";
 import * as S from "@talkto/api/signal";
@@ -135,6 +136,7 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
     const reads = yield* Reads.Reads;
     const wakes = yield* Wakes.Wakes;
     const board = yield* Board.Board;
+    const reviews = yield* Reviews.Reviews;
     /** The dashboard's origin, where each task's page lives. */
     const origin = RequestContext.pipe(
       Effect.map(({ meta }) => new URL(meta.instructions.url).origin),
@@ -668,6 +670,135 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
           { operation: "downloadTransfer" },
         ),
       // The transfer and signal routes run the same operations as their MCP tools.
+      // Reviews: people read and act on the dashboard or with an API key; agents use MCP.
+      listReviews: ({ params, query }) =>
+        website(
+          Effect.gen(function* () {
+            const at = yield* origin;
+            return yield* respond(
+              reads,
+              params.serverId,
+              (access) => reviews.list(access, { kind: "person" }, query, at),
+              { operation: "listReviews" },
+            );
+          }),
+        ),
+      getReview: ({ params, query }) =>
+        website(
+          Effect.gen(function* () {
+            const at = yield* origin;
+            return yield* respond(
+              reads,
+              params.serverId,
+              (access) =>
+                reviews.read(
+                  access,
+                  { kind: "person" },
+                  { reviewId: params.reviewId, ...present("version", query.version) },
+                  at,
+                ),
+              { operation: "getReview" },
+            );
+          }),
+        ),
+      createReviewAnnotation: ({ params, payload }) =>
+        website(
+          asPerson(
+            Effect.gen(function* () {
+              const { person } = yield* RequestContext;
+              const at = yield* origin;
+              return yield* respond(
+                reads,
+                params.serverId,
+                (access) =>
+                  reviews.annotate(
+                    access,
+                    { kind: "person", profile: person },
+                    params.reviewId,
+                    payload,
+                    at,
+                  ),
+                { operation: "createReviewAnnotation", kind: "admin" },
+              );
+            }),
+          ),
+        ),
+      replyReviewAnnotation: ({ params, payload }) =>
+        website(
+          asPerson(
+            Effect.gen(function* () {
+              const { person } = yield* RequestContext;
+              const at = yield* origin;
+              return yield* respond(
+                reads,
+                params.serverId,
+                (access) =>
+                  reviews.reply(
+                    access,
+                    { kind: "person", profile: person },
+                    params.reviewId,
+                    params.annotationId,
+                    payload,
+                    at,
+                  ),
+                { operation: "replyReviewAnnotation", kind: "admin" },
+              );
+            }),
+          ),
+        ),
+      setReviewAnnotationState: ({ params, payload }) =>
+        website(
+          asPerson(
+            Effect.gen(function* () {
+              const { person } = yield* RequestContext;
+              const at = yield* origin;
+              return yield* respond(
+                reads,
+                params.serverId,
+                (access) =>
+                  reviews.setState(
+                    access,
+                    { kind: "person", profile: person },
+                    params.reviewId,
+                    params.annotationId,
+                    payload.state,
+                    at,
+                  ),
+                { operation: "setReviewAnnotationState", kind: "admin" },
+              );
+            }),
+          ),
+        ),
+      decideReview: ({ params, payload }) =>
+        website(
+          asPerson(
+            Effect.gen(function* () {
+              const { person } = yield* RequestContext;
+              const at = yield* origin;
+              return yield* respond(
+                reads,
+                params.serverId,
+                (access) => reviews.decide(access, person, params.reviewId, payload, at),
+                { operation: "decideReview", kind: "admin" },
+              );
+            }),
+          ),
+        ),
+      withdrawReview: ({ params, payload }) =>
+        website(
+          asPerson(
+            Effect.gen(function* () {
+              const { person } = yield* RequestContext;
+              const at = yield* origin;
+              return yield* respond(
+                reads,
+                params.serverId,
+                (access) => reviews.withdraw(access, person, params.reviewId, payload, at),
+                { operation: "withdrawReview", kind: "admin" },
+              );
+            }),
+          ),
+        ),
       getPackCommand: ({ params }) =>
         respond(reads, params.serverId, (access) => service.getPackCommand(access), {
           operation: "getPackCommand",
@@ -810,7 +941,9 @@ export const routes = HttpApiBuilder.layer(Api).pipe(
 const isTaskNumber = Schema.is(T.TaskNumber);
 /** Create one reusable HTTP handler for a server object's lifetime. */
 export const makeHandler = (
-  application: Layer.Layer<TalkTo.Service | Reads.Reads | Wakes.Wakes | Board.Board>,
+  application: Layer.Layer<
+    TalkTo.Service | Reads.Reads | Wakes.Wakes | Board.Board | Reviews.Reviews
+  >,
 ) =>
   HttpRouter.toWebHandler(routes.pipe(Layer.provide(application)), {
     disableLogger: true,
