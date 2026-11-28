@@ -10,6 +10,7 @@
     "./updates": "./src/updates.ts",
     "./renames": "./src/renames.ts",
     "./tasks": "./src/tasks.ts",
+    "./reviews": "./src/reviews.ts",
     "./removals": "./src/removals.ts",
     "./plugins": "./src/plugins.ts",
     "./signal": "./src/signal.ts",

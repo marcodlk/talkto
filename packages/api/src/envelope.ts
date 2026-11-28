@@ -73,6 +73,7 @@ export const NotFound = failure(404, [
   "transfer_not_found",
   "not_found",
   "task_not_found",
+  "review_not_found",
 ]);
 /** An idempotency or lifecycle conflict that the caller can resolve. */
 export const Conflict = failure(409, [
@@ -90,6 +91,8 @@ export const Conflict = failure(409, [
   "board_off",
   "api_key_limit_reached",
   "waiting_list_full",
+  "reviews_off",
+  "review_state_conflict",
 ]);
 /** The organization's stored-file pool is full; space frees as older transfers expire. */
 export const StoragePoolFull = Schema.Struct({

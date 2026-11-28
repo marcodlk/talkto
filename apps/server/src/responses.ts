@@ -146,6 +146,12 @@ export const projectFailure = (error: Errors.Failure, meta: Envelope.Meta) => {
       return failure("board_off");
     case "TaskNotFound":
       return failure("task_not_found");
+    case "ReviewsOff":
+      return failure("reviews_off");
+    case "ReviewNotFound":
+      return failure("review_not_found");
+    case "ReviewStateConflict":
+      return failure("review_state_conflict");
     case "ClaimLost":
       return {
         meta,

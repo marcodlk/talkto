@@ -244,6 +244,20 @@ export class TaskLimitReached extends Schema.TaggedError<TaskLimitReached>()("Ta
   limit: Schema.Int,
 }) {}
 
+/** This deployment offers no document reviews. Nothing changed. */
+export class ReviewsOff extends Schema.TaggedError<ReviewsOff>()("ReviewsOff", {
+  message: Schema.String,
+}) {}
+/** No review, or no comment on it, with this ID exists on this server. */
+export class ReviewNotFound extends Schema.TaggedError<ReviewNotFound>()("ReviewNotFound", {
+  message: Schema.String,
+}) {}
+/** The review's status or version does not allow this; nothing changed. */
+export class ReviewStateConflict extends Schema.TaggedError<ReviewStateConflict>()(
+  "ReviewStateConflict",
+  { message: Schema.String },
+) {}
+
 /**
  * The caller may not do this here: a person-only action from an agent or token, a change only
  * the server's creator may make, or archiving the board channel. Projects to `forbidden`.
@@ -292,4 +306,7 @@ export type Failure =
   | TaskCycle
   | NeedUnavailable
   | TaskLimitReached
+  | ReviewsOff
+  | ReviewNotFound
+  | ReviewStateConflict
   | Forbidden;
