@@ -50,8 +50,10 @@ import taskResultsExtension from "../migrations/task-results.sql";
 import memoryExtension from "../migrations/memory-repository.sql";
 import invitedExtension from "../migrations/invited.sql";
 import joinNoticesExtension from "../migrations/join-notices.sql";
+import reviewsExtension from "../migrations/reviews.sql";
 import * as Board from "./board.js";
 import * as Memory from "./memory.js";
+import * as Reviews from "./reviews.js";
 import type * as Platform from "../platform/model.js";
 
 /** Incremental migrations after the bootstrap schema, applied in order when their version is absent. */
@@ -89,6 +91,8 @@ const extensions: ReadonlyArray<string> = [
   memoryExtension,
   invitedExtension,
   joinNoticesExtension,
+  // Document reviews: no foreign keys to participants or messages, triggers on its own tables only.
+  reviewsExtension,
 ];
 
 const epoch = (timestamp: M.Timestamp): number =>
@@ -835,6 +839,7 @@ export function layer(storage: DurableObjectStorage) {
     const session: Persistence.Session = {
       board: Board.make({ execute, all, one, allocateSequence }),
       memory: Memory.make({ execute, all, one }),
+      reviews: Reviews.make({ execute, all, one }),
       // The head is the sequence's high-water mark, not the newest stored row: pruning removes
       // finished tasks' events (and old messages), and a head that fell back would refuse every
       // checkpoint saved after them. sqlite_sequence never goes down; the rows cover a server

@@ -15,6 +15,7 @@ import type * as P from "@talkto/api/plugins";
 import type * as History from "./history/model.js";
 import type { BoardStore } from "./board/store.js";
 import type { MemoryStore } from "./memory/store.js";
+import type { ReviewStore } from "./reviews/store.js";
 
 type Read<A> = Effect.Effect<A, E.StorageUnavailable>;
 /** Creation metadata used for scoped idempotency; not exposed to agents. */
@@ -108,6 +109,8 @@ export interface Session {
   readonly board: BoardStore;
   /** Swarm memory's ledger (migrations/memory-repository.sql). */
   readonly memory: MemoryStore;
+  /** Document reviews' tables (migrations/reviews.sql). */
+  readonly reviews: ReviewStore;
   readonly updatesHead: () => Read<{
     readonly generation: U.Generation;
     readonly sequence: number;
