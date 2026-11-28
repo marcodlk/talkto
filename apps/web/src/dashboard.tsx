@@ -78,6 +78,7 @@ import { JoinPage } from "./join.js";
 import { SharedWithYou, useShared } from "./shared.js";
 import { SharedServerView, useServerPath } from "./server-path.js";
 import { Board, TaskPage } from "./board.js";
+import { ReviewPage, Reviews, useReviewsOffered } from "./reviews.js";
 import { parseTaskNumber } from "./board-model.js";
 
 /** Authenticated Cards dashboard; every route remounts its local inspection state by scope. */
@@ -167,12 +168,18 @@ function DashboardShell() {
           view={route.view ?? (search.billing ? "billing" : "home")}
           serverId={route.serverId}
           task={route.task}
+          review={route.review}
           chooseAccount={() => setDialog("accounts")}
         />
       ) : route.kind === "join" ? (
         <JoinPage invitationId={route.invitationId} />
       ) : route.kind === "shared" ? (
-        <SharedServerPage key={route.serverId} serverId={route.serverId} task={route.task} />
+        <SharedServerPage
+          key={route.serverId}
+          serverId={route.serverId}
+          task={route.task}
+          review={route.review}
+        />
       ) : route.kind === "account-settings" ? (
         <AccountSettings />
       ) : route.kind === "sign-ins" ? (
@@ -397,6 +404,7 @@ function AccountPage({
   view,
   serverId,
   task,
+  review,
   chooseAccount,
 }: {
   readonly id: P.AccountId;
@@ -404,6 +412,8 @@ function AccountPage({
   readonly serverId?: string | undefined;
   /** A Board task page's last part (`T-14`). */
   readonly task?: string | undefined;
+  /** A review page's last part (the review's ID). */
+  readonly review?: string | undefined;
   readonly chooseAccount: () => void;
 }) {
   const { api, queries } = useServices();
@@ -487,7 +497,7 @@ function AccountPage({
       ) : view === "settings" && account.permissions.rename ? (
         <OrganizationSettings account={account} />
       ) : view === "servers" && serverId ? (
-        <ServerPage key={serverId} accountId={id} rawId={serverId} task={task} />
+        <ServerPage key={serverId} accountId={id} rawId={serverId} task={task} review={review} />
       ) : view === "servers" ? (
         <ServerDirectory account={account} create={() => setCreating(true)} />
       ) : view === "activity" ? (
@@ -912,14 +922,16 @@ function ServerPage({
   accountId,
   rawId,
   task,
+  review,
 }: {
   readonly accountId: P.AccountId;
   readonly rawId: string;
   readonly task?: string | undefined;
+  readonly review?: string | undefined;
 }) {
   const parsed = Schema.decodeUnknownOption(M.ServerId)(rawId);
   if (Option.isNone(parsed)) return <p className="ops-empty">Server unavailable.</p>;
-  return <ServerDetail accountId={accountId} id={parsed.value} task={task} />;
+  return <ServerDetail accountId={accountId} id={parsed.value} task={task} review={review} />;
 }
 
 /**
@@ -929,9 +941,11 @@ function ServerPage({
 function SharedServerPage({
   serverId,
   task,
+  review,
 }: {
   readonly serverId: M.ServerId | null;
   readonly task?: string | undefined;
+  readonly review?: string | undefined;
 }) {
   const { api } = useServices();
   const user = useHuman();
@@ -946,11 +960,21 @@ function SharedServerPage({
     ...memberServerQuery(api, user.id, serverId),
     enabled: !shared.isPending && server === undefined,
   });
-  const memberPath = memberServerPath(denied(member.error) ? null : (member.data ?? null), task);
+  const memberPath = memberServerPath(
+    denied(member.error) ? null : (member.data ?? null),
+    task,
+    review,
+  );
   if (server)
     return (
       <SharedServerView value>
-        <ServerDetail accountId={server.accountId} id={server.id} shared={server} task={task} />
+        <ServerDetail
+          accountId={server.accountId}
+          id={server.id}
+          shared={server}
+          task={task}
+          review={review}
+        />
       </SharedServerView>
     );
   if (memberPath !== null)
@@ -981,11 +1005,14 @@ function ServerDetail({
   id,
   shared,
   task,
+  review,
 }: {
   readonly accountId: P.AccountId;
   readonly id: M.ServerId;
   /** A Board task page's last part (`T-14`): the page opens that task. */
   readonly task?: string | undefined;
+  /** A review page's last part (the review's ID): the page opens that review. */
+  readonly review?: string | undefined;
   /** Set for a guest's shared server: its context comes from GET /v1/shared, not the organization. */
   readonly shared?: G.SharedServer | undefined;
 }) {
@@ -1018,12 +1045,15 @@ function ServerDetail({
     enabled: server?.status === "ready" && server.permissions.readMessages,
   });
   const selected = denied(conversation.error) ? undefined : conversation.data?.data;
+  const reviewsOffered = useReviewsOffered();
   const tab =
     task !== undefined
       ? "board"
-      : search.channel
-        ? conversationTab(selected?.kind, search.tab)
-        : (search.tab ?? "activity");
+      : review !== undefined
+        ? "reviews"
+        : search.channel
+          ? conversationTab(selected?.kind, search.tab)
+          : (search.tab ?? "activity");
   const tabs = useScrollingTabs(tab);
   const path = useServerPath(accountId, id);
   // Git share chips link the Files view only where the server still offers Git sharing.
@@ -1074,8 +1104,10 @@ function ServerDetail({
             {server.status === "ready" &&
               server.permissions.readMessages &&
               // The Board comes right after the first tab, on swarm servers only (spec 9.2).
-              ["activity", "board", "channels", "directs", "agents", "files"]
+              // Reviews follow, where the deployment offers them (TALKTO_REVIEWS=on).
+              ["activity", "board", "reviews", "channels", "directs", "agents", "files"]
                 .filter((name) => name !== "board" || server.board === true || tab === "board")
+                .filter((name) => name !== "reviews" || reviewsOffered || tab === "reviews")
                 .map((name) => (
                   <AppLink key={name} path={path} search={{ tab: name }} current={name === tab}>
                     {name === "directs" ? "Direct chats" : name[0]?.toUpperCase() + name.slice(1)}
@@ -1106,8 +1138,17 @@ function ServerDetail({
                   server={server}
                   number={parseTaskNumber(task)}
                 />
+              ) : review !== undefined ? (
+                <ReviewPage
+                  key={review}
+                  accountId={accountId}
+                  serverId={server.id}
+                  reviewId={review}
+                />
               ) : tab === "board" ? (
                 <Board accountId={accountId} server={server} />
+              ) : tab === "reviews" ? (
+                <Reviews accountId={accountId} server={server} />
               ) : tab === "directs" ? (
                 <DirectChats serverId={id} accountId={accountId} />
               ) : tab === "files" ? (

@@ -1,0 +1,102 @@
+/* A server's Reviews view and one review's page (src/reviews.tsx). */
+.reviews-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 0 12px;
+}
+.reviews-head h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.reviews-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.reviews-chip {
+  border: 1px solid var(--subtle-line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+.reviews-chip[aria-pressed="true"] {
+  border-color: var(--accent-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.reviews-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.reviews-table th,
+.reviews-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--subtle-line);
+  text-align: left;
+  vertical-align: top;
+}
+.reviews-table th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 0.85rem;
+}
+.reviews-status {
+  display: inline-block;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.reviews-in_review {
+  color: var(--accent-ink);
+}
+.reviews-changes_requested {
+  color: var(--deletion-ink);
+}
+.reviews-approved {
+  color: var(--say-ink);
+}
+.reviews-withdrawn,
+.reviews-muted {
+  color: var(--muted);
+}
+.review-back {
+  margin: 12px 0 8px;
+}
+.review-frame {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - 210px);
+  min-height: 560px;
+  border: 1px solid var(--subtle-line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+@media (max-width: 700px) {
+  .reviews-table thead {
+    display: none;
+  }
+  .reviews-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--subtle-line);
+  }
+  .reviews-table td {
+    border: 0;
+    padding: 0;
+  }
+  .reviews-table td:first-child {
+    grid-column: 1 / -1;
+    font-weight: 500;
+  }
+}

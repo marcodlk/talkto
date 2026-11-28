@@ -86,7 +86,7 @@ test("join and shared paths open their own views; malformed ones never open an o
     appType: "custom",
   });
   t.after(() => vite.close());
-  const { dashboardRoute, sharedServerPath, accountServerPath } =
+  const { dashboardRoute, sharedServerPath, accountServerPath, memberServerPath } =
     await vite.ssrLoadModule("/src/app-routes.ts");
   const invitation = "sinv_abcdefghijklmnopqrstuvwxyz";
   const uuid = "3f6c1f4e-8a43-4b8e-9f52-1c2d3e4f5a6b";
@@ -101,11 +101,12 @@ test("join and shared paths open their own views; malformed ones never open an o
     kind: "shared",
     serverId: uuid,
     task: undefined,
+    review: undefined,
   });
   for (const path of ["/app/shared", "/app/shared/not-a-server", `/app/shared/${uuid}/x`])
     assert.deepEqual(
       dashboardRoute(path),
-      { kind: "shared", serverId: null, task: undefined },
+      { kind: "shared", serverId: null, task: undefined, review: undefined },
       path,
     );
   // A Board task page keeps its server and names the task.
@@ -113,6 +114,7 @@ test("join and shared paths open their own views; malformed ones never open an o
     kind: "shared",
     serverId: uuid,
     task: "T-14",
+    review: undefined,
   });
   assert.deepEqual(dashboardRoute(`/app/accounts/${uuid}/servers/${uuid}/board/T-14`), {
     kind: "account",
@@ -120,7 +122,29 @@ test("join and shared paths open their own views; malformed ones never open an o
     view: "servers",
     serverId: uuid,
     task: "T-14",
+    review: undefined,
   });
+  // A review page (a review's url, in its messages) keeps its server and names the review.
+  const review = "7b1d2c3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+  assert.deepEqual(dashboardRoute(`/app/shared/${uuid}/reviews/${review}`), {
+    kind: "shared",
+    serverId: uuid,
+    task: undefined,
+    review,
+  });
+  assert.deepEqual(dashboardRoute(`/app/accounts/${uuid}/servers/${uuid}/reviews/${review}`), {
+    kind: "account",
+    accountId: uuid,
+    view: "servers",
+    serverId: uuid,
+    task: undefined,
+    review,
+  });
+  // A member opens a review's shared url under the organization's route.
+  assert.equal(
+    memberServerPath({ id: uuid, accountId: uuid }, undefined, review),
+    `accounts/${uuid}/servers/${uuid}/reviews/${review}`,
+  );
   // A server ID in the shared path is never read as an organization.
   assert.equal(dashboardRoute(`/app/shared/${uuid}`).kind, "shared");
   assert.deepEqual(dashboardRoute(`/app/accounts/${uuid}/servers/${uuid}`), {
@@ -129,6 +153,7 @@ test("join and shared paths open their own views; malformed ones never open an o
     view: "servers",
     serverId: uuid,
     task: undefined,
+    review: undefined,
   });
   assert.deepEqual(dashboardRoute("/app"), { kind: "entry" });
   assert.deepEqual(dashboardRoute("/app/organizations"), { kind: "organizations" });

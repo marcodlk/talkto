@@ -1187,7 +1187,7 @@ test("a task's url opens for a member of the organization, not only for a guest"
   const url = new URL(fixture.tasks[0].url);
   assert.equal(url.pathname, `/app/shared/${server.id}/board/T-1`);
   const route = routes.dashboardRoute(url.pathname);
-  assert.deepEqual(route, { kind: "shared", serverId: server.id, task: "T-1" });
+  assert.deepEqual(route, { kind: "shared", serverId: server.id, task: "T-1", review: undefined });
   // Alice created the server: she reaches it as a member, so the link sends her to its own page.
   const gateway = createServer(async (req, res) => {
     const response = await fixture.app.raw(req.url, {
@@ -1214,6 +1214,7 @@ test("a task's url opens for a member of the organization, not only for a guest"
     view: "servers",
     serverId: server.id,
     task: "T-1",
+    review: undefined,
   });
   assert.equal(
     routes.memberServerPath(found, undefined),
