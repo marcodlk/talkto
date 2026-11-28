@@ -7,6 +7,7 @@ import * as R from "@talkto/api/renames";
 import * as S from "@talkto/api/signal";
 import * as W from "@talkto/api/wake";
 import * as T from "@talkto/api/tasks";
+import * as RV from "@talkto/api/reviews";
 import {
   adminPerMinute,
   deepReadUnits,
@@ -570,6 +571,12 @@ export const classifyAdmin = (command: A.Command): AdminCall | null => {
     case S.revokeToolName:
     case W.revokeToolName:
       return call("participantId" in command.input ? command.input.participantId : null);
+    // A review comment, reply or state change writes one row; its publication and versions are
+    // messages, metered as sends.
+    case RV.annotateToolName:
+    case RV.replyToolName:
+    case RV.resolveToolName:
+      return call(command.input.participantId);
     default:
       return null;
   }
@@ -607,6 +614,8 @@ export const classify = (command: A.Command): Read | null => {
     case T.readToolName:
     // `memoryMetering.readUnits`: one read.
     case T.readMemoryToolName:
+    case RV.readToolName:
+    case RV.listToolName:
       return read(command.input.participantId);
     default:
       return null;

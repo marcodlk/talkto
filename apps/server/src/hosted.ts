@@ -2,6 +2,7 @@ import { run } from "@talkto/telemetry/effect";
 import * as A from "@talkto/api/agent";
 import * as Mcp from "./mcp.js";
 import * as BoardSettings from "./board/settings.js";
+import * as ReviewSettings from "./reviews/settings.js";
 import { present } from "./present.js";
 import * as Signals from "./signals.js";
 import * as SignalGuard from "./signal-guard.js";
@@ -37,7 +38,7 @@ import * as ActivityD1 from "./platform/activity-d1.js";
 import * as Servers from "./platform/servers.js";
 import * as WorkOS from "./platform/workos.js";
 import { installGuide } from "@talkto/api/agent-guides";
-import { agentGuide } from "./guide.js";
+import { deploymentGuide } from "./guide.js";
 import skill from "./skill.md";
 import * as Llms from "./llms.js";
 import * as Robots from "./robots.js";
@@ -393,6 +394,7 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
         capabilities(env),
         BoardSettings.fromEnv(env),
         BoardSettings.memoryFromEnv(env),
+        ReviewSettings.fromEnv(env),
         InvitesMcp.tools,
       ).then(finish),
     );
@@ -537,7 +539,7 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
           resultMeta = {
             ...resultMeta,
             instructionSheet: renderDocumentation(
-              agentGuide(BoardSettings.memoryFromEnv(env)),
+              deploymentGuide(env),
               new URL(requestMeta.instructions.url).origin,
             ),
           };
@@ -593,6 +595,7 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
       capabilities(env),
       BoardSettings.fromEnv(env),
       BoardSettings.memoryFromEnv(env),
+      ReviewSettings.fromEnv(env),
     ).then(finish),
   );
 });
@@ -805,19 +808,16 @@ export function makeWorker(
           if (url.pathname === "/health") return Response.json({ status: "ok", meta });
           if (url.pathname === "/v1/offers") return await run(StarterHttp.offers(env, meta));
           if (url.pathname === "/instructions")
-            return new Response(
-              renderDocumentation(agentGuide(BoardSettings.memoryFromEnv(env)), url.origin),
-              {
-                headers: { "content-type": "text/plain; charset=utf-8" },
-              },
-            );
+            return new Response(renderDocumentation(deploymentGuide(env), url.origin), {
+              headers: { "content-type": "text/plain; charset=utf-8" },
+            });
           if (url.pathname === InvitePage.path) return InvitePage.serve(url.origin);
           if (url.pathname === "/skill.md")
             return new Response(renderDocumentation(skill, url.origin), {
               headers: { "content-type": "text/markdown; charset=utf-8" },
             });
           if (Llms.isLlmsPath(url.pathname))
-            return await Llms.serve(request, env.ASSETS, BoardSettings.memoryFromEnv(env));
+            return await Llms.serve(request, env.ASSETS, deploymentGuide(env));
           if (url.pathname === Robots.path) return Robots.serve(request, Robots.isProduction(env));
           if (url.pathname === "/openapi.json") return Response.json(OpenApiDocument.document());
           if (url.pathname === "/auth") {

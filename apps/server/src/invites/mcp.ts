@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect";
 import * as A from "@talkto/api/agent";
 import * as AI from "@talkto/api/agent-invites";
+import * as RV from "@talkto/api/reviews";
 
 /*
   An invited agent on MCP (docs/agent-invites.md): its `tka_` key is checked like on the HTTP API
@@ -34,6 +35,7 @@ export const tools: ReadonlySet<typeof A.ToolName.Type> = new Set<typeof A.ToolN
   "read_tasks",
   "read_memory",
   "get_memory_access",
+  ...RV.toolNames,
   AI.createToolName,
   AI.listToolName,
   AI.revokeToolName,

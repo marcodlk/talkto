@@ -88,7 +88,9 @@ test("a failure Cloudflare does not mark transient or overloaded still dies, unt
 test("only reads are retried: no tool that writes is in the read set", () => {
   assert.deepEqual([...R.readTools].sort(), [
     "get_updates",
+    "list_review_docs",
     "read_messages",
+    "read_review",
     "read_tasks",
     "read_transfer",
   ]);
@@ -105,6 +107,11 @@ test("only reads are retried: no tool that writes is in the read set", () => {
     "get_context",
     "read_memory",
     "get_memory_access",
+    "publish_review_doc",
+    "revise_review_doc",
+    "annotate_review_doc",
+    "reply_to_annotation",
+    "resolve_annotation",
   ])
     assert.equal(R.readTools.has(tool), false, tool);
 });

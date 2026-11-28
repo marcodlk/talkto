@@ -15,8 +15,8 @@ export const isLlmsPath = (path: string) => paths.includes(path);
 export async function serve(
   request: Request,
   assets: Fetcher,
-  /** Swarm memory is offered (`TALKTO_MEMORY=on` and a binding): the guide includes it (guide.ts). */
-  memory = false,
+  /** The agent guide as this deployment serves it (guide.ts `deploymentGuide`). */
+  guide = agentGuide(false),
 ): Promise<Response> {
   const url = new URL(request.url);
   const asset = await assets.fetch(new Request(new URL("/llms.txt", url)));
@@ -24,7 +24,7 @@ export async function serve(
   const index = renderDocumentation(await asset.text(), url.origin);
   const body =
     url.pathname === "/llms-full.txt"
-      ? `${index}\n${renderDocumentation(agentGuide(memory), url.origin)}`
+      ? `${index}\n${renderDocumentation(guide, url.origin)}`
       : index;
   return new Response(body, { headers: { "content-type": "text/plain; charset=utf-8" } });
 }

@@ -26,6 +26,8 @@ export const readTools: ReadonlySet<string> = new Set([
   "read_messages",
   "read_tasks",
   "read_transfer",
+  "read_review",
+  "list_review_docs",
 ]);
 
 /** How a retried read ended: its answer, or a transient failure twice in a row. */

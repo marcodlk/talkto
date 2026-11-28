@@ -10,6 +10,7 @@ import * as R from "./renames.js";
 import * as F from "./feedback.js";
 import * as T from "./tasks.js";
 import * as AI from "./agent-invites.js";
+import * as RV from "./reviews.js";
 
 const strict = { parseOptions: { onExcessProperty: "error" } } as const;
 const server = { serverId: M.ServerId };
@@ -325,6 +326,13 @@ export const ToolName = Schema.Literals([
   AI.createToolName,
   AI.listToolName,
   AI.revokeToolName,
+  RV.publishToolName,
+  RV.reviseToolName,
+  RV.readToolName,
+  RV.annotateToolName,
+  RV.replyToolName,
+  RV.resolveToolName,
+  RV.listToolName,
 ]);
 /** Validated commands shared by the protocol adapter and private server binding. */
 export const Command = Schema.Union([
@@ -353,6 +361,13 @@ export const Command = Schema.Union([
   Schema.Struct({ tool: Schema.Literal(T.readToolName), input: T.ReadTasks }),
   Schema.Struct({ tool: Schema.Literal(T.readMemoryToolName), input: T.ReadMemory }),
   Schema.Struct({ tool: Schema.Literal(T.memoryAccessToolName), input: T.GetMemoryAccess }),
+  Schema.Struct({ tool: Schema.Literal(RV.publishToolName), input: RV.PublishReview }),
+  Schema.Struct({ tool: Schema.Literal(RV.reviseToolName), input: RV.ReviseReview }),
+  Schema.Struct({ tool: Schema.Literal(RV.readToolName), input: RV.ReadReview }),
+  Schema.Struct({ tool: Schema.Literal(RV.annotateToolName), input: RV.AnnotateReview }),
+  Schema.Struct({ tool: Schema.Literal(RV.replyToolName), input: RV.ReplyToAnnotation }),
+  Schema.Struct({ tool: Schema.Literal(RV.resolveToolName), input: RV.ResolveAnnotation }),
+  Schema.Struct({ tool: Schema.Literal(RV.listToolName), input: RV.ListReviews }),
 ]).annotate(strict);
 /** Decoded application command; never contains credentials or a grant ID. */
 export type Command = typeof Command.Type;
@@ -454,6 +469,11 @@ const standardReply = reply(
     AI.Invites,
     AI.Revoked,
     AI.Admission,
+    RV.Published,
+    RV.Revised,
+    RV.ReviewDetail,
+    RV.AnnotationResult,
+    RV.ReviewList,
   ]),
 );
 /** Updates use compact context while retaining the shared failure and metadata contract. */

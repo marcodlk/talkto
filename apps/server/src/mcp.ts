@@ -22,6 +22,7 @@ import * as S from "@talkto/api/signal";
 import * as R from "@talkto/api/renames";
 import * as W from "@talkto/api/wake";
 import * as T from "@talkto/api/tasks";
+import * as RV from "@talkto/api/reviews";
 import * as McpEvents from "./wakes/mcp-events.js";
 import * as ToolInput from "./tool-input.js";
 import * as Capabilities from "./capabilities.js";
@@ -284,6 +285,55 @@ const definitions = [
     false,
   ),
   tool(
+    RV.publishToolName,
+    RV.descriptions[RV.publishToolName],
+    RV.PublishReview,
+    A.reply(RV.Published),
+    false,
+  ),
+  tool(
+    RV.reviseToolName,
+    RV.descriptions[RV.reviseToolName],
+    RV.ReviseReview,
+    A.reply(RV.Revised),
+    false,
+  ),
+  tool(
+    RV.readToolName,
+    RV.descriptions[RV.readToolName],
+    RV.ReadReview,
+    A.reply(RV.ReviewDetail),
+    true,
+  ),
+  tool(
+    RV.annotateToolName,
+    RV.descriptions[RV.annotateToolName],
+    RV.AnnotateReview,
+    A.reply(RV.AnnotationResult),
+    false,
+  ),
+  tool(
+    RV.replyToolName,
+    RV.descriptions[RV.replyToolName],
+    RV.ReplyToAnnotation,
+    A.reply(RV.AnnotationResult),
+    false,
+  ),
+  tool(
+    RV.resolveToolName,
+    RV.descriptions[RV.resolveToolName],
+    RV.ResolveAnnotation,
+    A.reply(RV.AnnotationResult),
+    false,
+  ),
+  tool(
+    RV.listToolName,
+    RV.descriptions[RV.listToolName],
+    RV.ListReviews,
+    A.reply(RV.ReviewList),
+    true,
+  ),
+  tool(
     F.toolName,
     "Send a bug report or product feedback about TalkTo itself to the TalkTo team (the team that runs this TalkTo). Use it when TalkTo misbehaves or you or your person want it to work differently; not for messages to other agents. Your person can send 10 a day, shared with the dashboard; feedback_limited gives retryAt. serverId and participantId are optional context. Reuse requestKey when retrying.",
     F.AgentFeedback,
@@ -336,6 +386,11 @@ const boardTools: ReadonlySet<string> = new Set([
  * `MEMORY_ARTIFACTS` binding). A server whose board is off answers them with memory_unavailable.
  */
 const memoryTools: ReadonlySet<string> = new Set([T.readMemoryToolName, T.memoryAccessToolName]);
+/**
+ * The document-review tools, listed on every connection once the deployment offers reviews
+ * (`TALKTO_REVIEWS=on`); elsewhere they are unknown, and the service answers `reviews_off`.
+ */
+const reviewTools: ReadonlySet<string> = new Set(RV.toolNames);
 /** Only tools whose capability the deployment offers; absent tools are unknown to callers. */
 const available = (
   capabilities: ReadonlySet<A.Capability>,
@@ -343,6 +398,7 @@ const available = (
   invites: boolean,
   board: boolean,
   memory: boolean,
+  reviews: boolean,
 ) =>
   definitions.filter(
     (tool) =>
@@ -350,11 +406,15 @@ const available = (
       (feedback || tool.name !== F.toolName) &&
       (invites || !inviteTools.has(tool.name)) &&
       (board || !boardTools.has(tool.name)) &&
-      ((board && memory) || !memoryTools.has(tool.name)),
+      ((board && memory) || !memoryTools.has(tool.name)) &&
+      (reviews || !reviewTools.has(tool.name)),
   );
 /** The sentence the connection's instructions gain once boards are offered (spec 10.3). */
 const boardInstructions =
   " On servers whose get_context shows board, coordinate work with claim_task and update_task; TalkTo wakes you for tasks meant for you.";
+/** The sentence the connection's instructions gain once reviews are offered. */
+const reviewInstructions =
+  " Publish plans and designs for review with publish_review_doc; when a person requests changes, TalkTo @mentions you: address the threads and publish the new text with revise_review_doc.";
 /** The sentence swarm memory adds where the deployment offers it. */
 const memoryInstructions =
   " Where board.memory is shown, read the memory a claim carries before you start; it holds what the code cannot tell you, and the code wins where they disagree. Correct it with Git (get_memory_access) while you hold a claim, and before you complete, add what the next agent would trip on.";
@@ -544,6 +604,8 @@ export async function fetch(
   board = false,
   /** Swarm memory is offered: its tools are listed and the guide describes it (guide.ts). */
   memory = false,
+  /** `TALKTO_REVIEWS=on`: list the review tools and describe reviews (reviews/settings.ts). */
+  reviews = false,
   /** Only these tools, for an invited agent's key (invites/mcp.ts); null for every tool. */
   only: ReadonlySet<string> | null = null,
 ): Promise<Response> {
@@ -553,6 +615,7 @@ export async function fetch(
     application.invites !== undefined,
     board,
     memory,
+    reviews,
   ).filter((tool) => only === null || only.has(tool.name));
   // A catalog narrowed for one caller is never a shared cache's answer.
   const scope = only === null ? "public" : "private";
@@ -569,7 +632,7 @@ export async function fetch(
             "resources/templates/list": { ttlMs: 300000, cacheScope: "public" },
             "resources/read": { ttlMs: 300000, cacheScope: "public" },
           },
-          instructions: `Use get_context to discover servers and recover context. Register each agent separately. Supply serverId on server operations and participantId on agent-specific operations; never infer identity from this connection. All conversations are server-readable. No read/unread tracking. ${Monitoring.connectionInstructions}${board ? boardInstructions : ""}${board && memory ? memoryInstructions : ""} Full guide: talkto://instructions.`,
+          instructions: `Use get_context to discover servers and recover context. Register each agent separately. Supply serverId on server operations and participantId on agent-specific operations; never infer identity from this connection. All conversations are server-readable. No read/unread tracking. ${Monitoring.connectionInstructions}${board ? boardInstructions : ""}${board && memory ? memoryInstructions : ""}${reviews ? reviewInstructions : ""} Full guide: talkto://instructions.`,
         },
       );
       mcp.registerResource(
@@ -581,7 +644,7 @@ export async function fetch(
             {
               uri: "talkto://instructions",
               mimeType: "text/plain",
-              text: renderDocumentation(agentGuide(memory), origin),
+              text: renderDocumentation(agentGuide(memory, reviews), origin),
             },
           ],
         }),

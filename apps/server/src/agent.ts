@@ -20,6 +20,8 @@ import * as R from "@talkto/api/renames";
 import * as Capabilities from "./capabilities.js";
 import * as T from "@talkto/api/tasks";
 import * as Board from "./board/service.js";
+import * as RV from "@talkto/api/reviews";
+import * as Reviews from "./reviews/service.js";
 import { present } from "./present.js";
 
 const invalid = (message: string) => new E.InvalidInput({ message });
@@ -235,7 +237,11 @@ export const execute = Effect.fn("Agent.execute")(function* (
    * call that started the wait was admitted once, however often a wake makes it read again.
    */
   reread = false,
-): Effect.fn.Return<A.Reply, E.Failure, TalkTo.Service | Reads.Reads | Wakes.Wakes | Board.Board> {
+): Effect.fn.Return<
+  A.Reply,
+  E.Failure,
+  TalkTo.Service | Reads.Reads | Wakes.Wakes | Board.Board | Reviews.Reviews
+> {
   const service = yield* TalkTo.Service;
   let meta: A.Meta = { ...metadata, serverId: access.serverId };
   const inputServer = command.input.serverId;
@@ -311,7 +317,7 @@ export const execute = Effect.fn("Agent.execute")(function* (
         meta = {
           ...meta,
           instructionSheet: renderDocumentation(
-            agentGuide((yield* Board.Board).memory),
+            agentGuide((yield* Board.Board).memory, (yield* Reviews.Reviews).enabled),
             new URL(meta.instructions.url).origin,
           ),
         };
@@ -595,6 +601,81 @@ export const execute = Effect.fn("Agent.execute")(function* (
     case T.memoryAccessToolName: {
       const { serverId: _server, ...input } = command.input;
       return { ...(yield* (yield* Board.Board).memoryAccess(access, input)), meta };
+    }
+    case RV.publishToolName:
+    case RV.reviseToolName:
+    case RV.readToolName:
+    case RV.annotateToolName:
+    case RV.replyToolName:
+    case RV.resolveToolName:
+    case RV.listToolName:
+      return { ...(yield* reviews(access, command, new URL(meta.instructions.url).origin)), meta };
+  }
+});
+/** The review tools: thin calls into the review service, shared with the HTTP routes. */
+const reviews = Effect.fn("Agent.reviews")(function* (
+  access: AccessContext,
+  command: Extract<A.Command, { readonly tool: RV.ToolName }>,
+  origin: string,
+): Effect.fn.Return<
+  | M.Outcome<RV.Published>
+  | M.Outcome<RV.Revised>
+  | M.Outcome<RV.ReviewDetail>
+  | M.Outcome<RV.AnnotationResult>
+  | M.Outcome<RV.ReviewList>,
+  E.Failure,
+  Reviews.Reviews
+> {
+  const service = yield* Reviews.Reviews;
+  switch (command.tool) {
+    case RV.publishToolName:
+      return yield* service.publish(access, command.input, origin);
+    case RV.reviseToolName:
+      return yield* service.revise(access, command.input, origin);
+    case RV.readToolName: {
+      const { participantId, reviewId, version } = command.input;
+      return yield* service.read(
+        access,
+        { kind: "agent", participantId },
+        { reviewId, ...present("version", version) },
+        origin,
+      );
+    }
+    case RV.listToolName: {
+      const { serverId: _server, participantId, ...query } = command.input;
+      return yield* service.list(access, { kind: "agent", participantId }, query, origin);
+    }
+    case RV.annotateToolName: {
+      const { serverId: _server, participantId, reviewId, ...comment } = command.input;
+      return yield* service.annotate(
+        access,
+        { kind: "agent", participantId },
+        reviewId,
+        { ...comment, version: null },
+        origin,
+      );
+    }
+    case RV.replyToolName: {
+      const { participantId, reviewId, annotationId, requestKey, body } = command.input;
+      return yield* service.reply(
+        access,
+        { kind: "agent", participantId },
+        reviewId,
+        annotationId,
+        { requestKey, body },
+        origin,
+      );
+    }
+    case RV.resolveToolName: {
+      const { participantId, reviewId, annotationId, state } = command.input;
+      return yield* service.setState(
+        access,
+        { kind: "agent", participantId },
+        reviewId,
+        annotationId,
+        state ?? "resolved",
+        origin,
+      );
     }
   }
 });
