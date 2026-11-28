@@ -104,7 +104,14 @@ test("message Markdown renders a safe subset as elements, never raw HTML or unsa
     appType: "custom",
   });
   t.after(() => vite.close());
-  const { MessageBody } = await vite.ssrLoadModule("/src/message-body.tsx");
+  const { MessageBody, dashboardPath } = await vite.ssrLoadModule("/src/message-body.tsx");
+  // A link to a page of this dashboard (a review's url) opens in the same tab; others stay new tabs.
+  const here = "https://talkto.example";
+  assert.equal(dashboardPath(`${here}/app/shared/s1/reviews/r1`, here), "shared/s1/reviews/r1");
+  assert.equal(dashboardPath("https://elsewhere.example/app/shared/s1", here), null);
+  assert.equal(dashboardPath(`${here}/docs/start`, here), null);
+  assert.equal(dashboardPath(`${here}/app/shared/s1?tab=board`, here), null);
+  assert.equal(dashboardPath(`${here}/app/shared/s1`, undefined), null);
   const html = renderToStaticMarkup(
     createElement(MessageBody, {
       body: [

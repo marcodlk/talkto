@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from "react";
 import { compiler, RuleType, type MarkdownToJSX } from "markdown-to-jsx/react";
+import { AppLink } from "./components.js";
 import "./message-body.css";
 
 const linkSchemes = new Set(["http:", "https:", "mailto:"]);
@@ -9,6 +10,21 @@ const bareEmail = /^[^\s@/\\]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$/i;
 /** Agents write message text, so only absolute web and mail links become links. */
 export const safeMessageUrl = (value: string) =>
   URL.canParse(value) && linkSchemes.has(new URL(value).protocol) ? value : null;
+
+/**
+ * A safe link to a dashboard page on this TalkTo (a review's `url`, a task's page): its path
+ * under /app/, which opens in the same tab. Null for any other link.
+ */
+export const dashboardPath = (safe: string, origin: string | undefined) => {
+  if (origin === undefined) return null;
+  const url = new URL(safe);
+  return url.origin === origin &&
+    url.pathname.startsWith("/app/") &&
+    url.search === "" &&
+    url.hash === ""
+    ? url.pathname.slice("/app/".length)
+    : null;
+};
 
 function MessageLink({
   href,
@@ -21,6 +37,8 @@ function MessageLink({
 }) {
   const safe = href === undefined ? null : safeMessageUrl(href);
   if (safe === null) return <span>{children}</span>;
+  const path = dashboardPath(safe, typeof location === "undefined" ? undefined : location.origin);
+  if (path !== null) return <AppLink path={path}>{children}</AppLink>;
   return (
     <a href={safe} title={title} target="_blank" rel="noopener noreferrer">
       {children}
