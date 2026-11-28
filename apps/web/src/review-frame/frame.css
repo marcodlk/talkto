@@ -172,9 +172,39 @@ body {
 }
 .rf-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  /* The comment pane's width is the reader's (pane.tsx); 340px before the page sets it. */
+  grid-template-columns: minmax(0, 1fr) 9px var(--rf-pane, 340px);
   flex: 1;
   min-height: 0;
+}
+.rf-divider {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  border-left: 1px solid var(--border);
+}
+.rf-divider::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  border-radius: 2px;
+}
+.rf-divider:hover::after,
+.rf-divider.rf-on::after,
+.rf-divider:focus-visible::after {
+  background: var(--primary);
+}
+.rf-divider:focus-visible {
+  outline: none;
+}
+/* While the boundary drags, the page frame lets the pointer pass. */
+.rf-resizing,
+.rf-resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+.rf-resizing iframe {
+  pointer-events: none;
 }
 .rf-pages {
   display: flex;
@@ -253,7 +283,6 @@ body {
   padding: 8px 12px 24px;
 }
 .rf-threads {
-  border-left: 1px solid var(--border);
   padding: 12px;
   overflow: auto;
   max-height: calc(100vh - 120px);
@@ -421,6 +450,9 @@ body {
 @media (max-width: 760px) {
   .rf-body {
     grid-template-columns: 1fr;
+  }
+  .rf-divider {
+    display: none;
   }
   .rf-threads {
     border-left: 0;

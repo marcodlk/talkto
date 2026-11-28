@@ -8,6 +8,7 @@ import { AnnotationType, type Annotation } from "@plannotator/ui/types";
 import { ApiError } from "../api.js";
 import { reviewApi, type Detail, type NewComment } from "./api.js";
 import { rendered, sameQuote, selectionIn, type Selected } from "./quote.js";
+import { Divider, usePaneWidth } from "./pane.js";
 import { isPage } from "./links.js";
 
 const MarkdownDiff = lazy(() =>
@@ -78,6 +79,7 @@ export function ReviewFrame({
   const [page, setPage] = useState<string | null>(null);
   const [fragment, setFragment] = useState<string | undefined>(undefined);
   const [everyPage, setEveryPage] = useState(false);
+  const pane = usePaneWidth();
   const pending = useRef<Annotation[]>([]);
   const [, redraw] = useState(0);
 
@@ -273,7 +275,7 @@ export function ReviewFrame({
             {note}
           </p>
         )}
-        <div className="rf-body">
+        <div className="rf-body" style={pane.style}>
           <section className="rf-document" aria-label="Document">
             {site !== undefined && shownPage !== null ? (
               <>
@@ -357,6 +359,7 @@ export function ReviewFrame({
               />
             )}
           </section>
+          <Divider pane={pane} />
           <aside className="rf-threads" aria-label="Comments">
             {site !== undefined && (
               <div className="rf-scope" role="group" aria-label="Which pages' comments">
