@@ -1267,3 +1267,67 @@ test("Settings shows the claim cap beside the Board switch, and its creator may 
   const open = await settings(null);
   assert.ok(open.match(/<input[^>]*name="claimCap"[^>]*>/)[0].includes('value=""'));
 });
+
+test("a task waiting on a review links to it from its row, its facts and its decision panel", async (t) => {
+  const app = await start(t, { board: true, reviews: true, manualAlarms: true });
+  const account = await app.account();
+  const server = await app.server(account.id, { name: "Swarm", board: true });
+  const credential = await app.mcpToken(account.organizationId);
+  const call = (name, args) =>
+    app.mcp(credential, name, { serverId: server.id, requestKey: randomUUID(), ...args });
+  const lead = (await call("register_participant", { name: "lead", agentType: "claude-code" })).data
+    .item.id;
+  const worker = (await call("register_participant", { name: "worker", agentType: "codex" })).data
+    .item.id;
+  const [task] = (
+    await call("create_tasks", {
+      participantId: lead,
+      tasks: [{ title: "Drop the legacy table", brief: "Drop it once approved." }],
+    })
+  ).data.tasks;
+  const claimed = (await call("claim_task", { participantId: worker, taskId: task.id })).data;
+  const review = (
+    await call("publish_review_doc", {
+      participantId: worker,
+      target: { kind: "channel", name: "General" },
+      title: "Drop plan",
+      markdown: "# Drop plan\n\nDrop the table.\n",
+      task: { taskId: task.id, leaseToken: claimed.lease.token, epoch: claimed.lease.epoch },
+    })
+  ).data.review;
+  const cookie = await signIn(app);
+  const read = async (path) =>
+    (await app.raw(path, { headers: { cookie, origin: "https://talkto.test" } })).json();
+  const root = `/v1/servers/${server.id}`;
+  const fixture = {
+    app,
+    account,
+    server,
+    cookie,
+    board: await read(`${root}/board`),
+    list: await read(`${root}/board/tasks?view=all&limit=50`),
+    detail: await read(`${root}/board/tasks/1`),
+    me: await read("/v1/me"),
+    context: await app.call("user_alice", "GET", `/v1/accounts/${account.id}`),
+    managed: await app.call("user_alice", "GET", `/v1/accounts/${account.id}/servers/${server.id}`),
+  };
+  const { ui } = await modules(t);
+  const reviewPath = `/app/accounts/${account.id}/servers/${server.id}/reviews/${review.id}`;
+  const rows = await page(t, ui, fixture, "?tab=board", (set, scope) => {
+    set([...scope, "board"], top(fixture.board));
+    set([...scope, "board-tasks", { view: "all" }], pages(fixture.list));
+  });
+  assert.ok(rows.includes(`href="${reviewPath}"`), "the row links to the review");
+  assert.ok(rows.includes('title="Drop plan: Waiting for the review">Review</span>'));
+  assert.ok(!/<a [^>]*>(?:(?!<\/a>).)*<a /s.test(rows), "no link inside a link");
+  const html = await page(t, ui, fixture, "/board/T-1", (set, scope) => {
+    set([...scope, "board"], top(fixture.board));
+    set([...scope, "board-task", 1], fixture.detail);
+  });
+  assert.ok(html.includes("<dt>Review</dt>"));
+  assert.ok(html.includes(`href="${reviewPath}"`));
+  assert.ok(html.includes("In review · Waiting for the review"));
+  assert.ok(html.includes("worker asks for your approval"));
+  assert.ok(html.includes("decides this: approving it approves the task"));
+  assert.ok(html.includes(">Approve</button>"), "the person may still decide on the Board");
+});

@@ -392,6 +392,54 @@ const sameRow = (before: TaskRowProps, after: TaskRowProps) =>
  * shows the first five other agents that held a finished task, and links to the task page for
  * the rest; hovering shows them all.
  */
+/** Where a task's approval through its review stands, as people read it. */
+export const approvalLabel = (approval: string) =>
+  approval === "waiting"
+    ? "Waiting for the review"
+    : approval === "approved"
+      ? "Approved by the review"
+      : approval === "declined"
+        ? "Declined: the review was withdrawn"
+        : approval === "decided_on_board"
+          ? "Decided on the Board"
+          : approval === "ended"
+            ? "Ended before a decision"
+            : approval;
+/** A review's status, as people read it. */
+const reviewStatusLabel = (status: string) =>
+  status === "in_review"
+    ? "In review"
+    : status === "changes_requested"
+      ? "Changes requested"
+      : status === "approved"
+        ? "Approved"
+        : status === "withdrawn"
+          ? "Withdrawn"
+          : status;
+/** A link to the review that decides a task's approval. */
+function ReviewLink({
+  accountId,
+  serverId,
+  reviewId,
+  className,
+  children,
+}: {
+  readonly accountId: P.AccountId;
+  readonly serverId: M.ServerId;
+  readonly reviewId: string;
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <AppLink
+      path={`${useServerPath(accountId, serverId)}/reviews/${reviewId}`}
+      className={className}
+    >
+      {children}
+    </AppLink>
+  );
+}
+
 const TaskRow = memo(function TaskRow({ accountId, serverId, row, agents }: TaskRowProps) {
   const [open, setOpen] = useState(false);
   const list = useId();
@@ -421,6 +469,17 @@ const TaskRow = memo(function TaskRow({ accountId, serverId, row, agents }: Task
       <span className={`board-st ${state.tone}`}>
         <i className={`k-${state.swatch}`} aria-hidden="true" />
         {state.label}
+        {row.review && (
+          <ReviewLink
+            accountId={accountId}
+            serverId={serverId}
+            reviewId={row.review.id}
+            className="board-review-link"
+          >
+            <span title={`${row.review.title}: ${approvalLabel(row.review.approval)}`}>Review</span>
+            <span className="sr-only">: {row.review.title}</span>
+          </ReviewLink>
+        )}
       </span>
       <span className="board-agent">
         <span className="board-agent-line">
@@ -1231,6 +1290,19 @@ export function TaskPage({
             </dd>
           </div>
         )}
+        {task.review && (
+          <div>
+            <dt>Review</dt>
+            <dd className="task-review">
+              <ReviewLink accountId={accountId} serverId={server.id} reviewId={task.review.id}>
+                {task.review.title}
+              </ReviewLink>
+              <small>
+                {reviewStatusLabel(task.review.status)} · {approvalLabel(task.review.approval)}
+              </small>
+            </dd>
+          </div>
+        )}
         {task.claim && lastNote !== undefined && (
           <div>
             <dt>Last update</dt>
@@ -1249,6 +1321,7 @@ export function TaskPage({
           task={task}
           block={task.block}
           asker={name(task.block.askedBy) ?? "An agent"}
+          review={task.review}
           question={data.data.thread.items.find(
             (item) => item.id === task.block?.questionMessageId,
           )}
@@ -1593,6 +1666,7 @@ export function DecidePanel({
   block,
   asker,
   question,
+  review,
 }: {
   readonly accountId: P.AccountId;
   readonly serverId: M.ServerId;
@@ -1600,6 +1674,8 @@ export function DecidePanel({
   readonly block: T.Task["block"] & {};
   readonly asker: string;
   readonly question: M.Message | undefined;
+  /** The review that decides this approval, when the agent named one. */
+  readonly review?: T.TaskReview | undefined;
 }) {
   const { api } = useServices();
   const user = useHuman();
@@ -1648,6 +1724,17 @@ export function DecidePanel({
         {answers ? `${asker} asks a question` : `${asker} asks for your approval`}
       </h3>
       {question && <MessageBody body={question.body} />}
+      {review && review.approval === "waiting" && (
+        <p className="task-ask-review">
+          The review{" "}
+          <ReviewLink accountId={accountId} serverId={serverId} reviewId={review.id}>
+            {review.title}
+          </ReviewLink>{" "}
+          ({reviewStatusLabel(review.status).toLowerCase()}) decides this: approving it approves the
+          task, and withdrawing it declines the task. You can also decide here; the review then
+          keeps its own status.
+        </p>
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault();

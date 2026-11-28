@@ -1098,3 +1098,26 @@
 .board-needs {
   margin-bottom: 16px;
 }
+.ops-console .board-review-link {
+  position: relative;
+  z-index: 1;
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: underline;
+}
+.ops-console .board-review-link:hover {
+  color: var(--ink);
+}
+.task-review {
+  display: grid;
+  gap: 2px;
+}
+.task-review small {
+  color: var(--muted);
+}
+.task-ask-review {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}

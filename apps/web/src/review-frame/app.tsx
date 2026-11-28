@@ -7,6 +7,7 @@ import { parseMarkdownToBlocks } from "@plannotator/ui/utils/parser";
 import { AnnotationType, type Annotation } from "@plannotator/ui/types";
 import { ApiError } from "../api.js";
 import { reviewApi, type Detail, type NewComment } from "./api.js";
+import { TaskLine } from "./task-line.js";
 import { rendered, sameQuote, selectionIn, type Selected } from "./quote.js";
 import { Divider, usePaneWidth } from "./pane.js";
 import { isPage } from "./links.js";
@@ -214,6 +215,7 @@ export function ReviewFrame({
               <span>by {name(review.authorId)}</span>
               <span>updated {when(review.updatedAt)}</span>
             </p>
+            {review.task !== undefined && <TaskLine task={review.task} name={name} />}
           </div>
           <div className="rf-versions" role="group" aria-label="Versions">
             <label>

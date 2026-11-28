@@ -116,6 +116,24 @@ body {
 .rf-withdrawn {
   color: var(--muted-foreground);
 }
+.rf-title .rf-task {
+  margin-top: 4px;
+}
+.rf-task a {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.rf-task-waiting {
+  color: var(--primary);
+}
+.rf-task-approved {
+  color: var(--rf-approve);
+}
+.rf-task-declined,
+.rf-task-decided_on_board,
+.rf-task-ended {
+  color: var(--muted-foreground);
+}
 .rf-versions {
   display: flex;
   gap: 10px;

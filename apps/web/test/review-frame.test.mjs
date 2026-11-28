@@ -78,3 +78,48 @@ test("the keyboard moves the boundary in steps, and Home and End go to the limit
   assert.equal(keyedPane("End", false, 400, 1440), 760);
   assert.equal(keyedPane("Enter", false, 400, 1440), null);
 });
+
+test("the header names the task a review approves, links to it and says where its approval stands", async (t) => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { TaskLine } = await load(t, "/src/review-frame/task-line.tsx");
+  const task = {
+    id: "8f4a3a51-1c39-4a3b-9b8e-1f0f8a3e2c11",
+    number: 7,
+    title: "Drop the legacy table",
+    state: "blocked",
+    approval: "waiting",
+    url: "https://talkto.test/app/shared/s/board/T-7",
+  };
+  const names = { "b6a1c0de-0000-4000-8000-000000000001": "Alice" };
+  const html = (value) =>
+    renderToStaticMarkup(
+      createElement(TaskLine, { task: value, name: (id) => names[id] ?? "Someone" }),
+    ).replaceAll("<!-- -->", "");
+  const waiting = html(task);
+  assert.ok(waiting.includes('href="https://talkto.test/app/shared/s/board/T-7" target="_top"'));
+  assert.ok(waiting.includes(">T-7 Drop the legacy table</a>"));
+  assert.ok(waiting.includes("<span>Blocked</span>"));
+  assert.ok(waiting.includes("Approving this review approves the task"));
+  assert.ok(
+    html({ ...task, state: "ready", approval: "approved" }).includes(
+      "This review approved the task.",
+    ),
+  );
+  const elsewhere = html({
+    ...task,
+    state: "ready",
+    approval: "decided_on_board",
+    decision: {
+      kind: "approved",
+      byId: "b6a1c0de-0000-4000-8000-000000000001",
+      at: "2026-11-28T10:00:00.000Z",
+    },
+  });
+  assert.ok(
+    elsewhere.includes("decided on the Board, not by this review. Alice approved it on the Board."),
+  );
+  assert.ok(
+    html({ ...task, state: "canceled", approval: "ended" }).includes("ended before anyone decided"),
+  );
+});
