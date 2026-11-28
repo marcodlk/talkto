@@ -630,9 +630,11 @@ const operations = async () => {
       /\b(?:run|detail)\(\s*[\w.]+,\s*([^,(]+?),\s*\(?/g,
     )) {
       if (argument.trim() === "operation") continue; // `run` and `detail`'s own definitions
-      // In `kind === "cancel" ? "cancelTask" : "reopenTask"`, the names are after the `?`.
-      const named = argument.includes("?") ? argument.slice(argument.indexOf("?")) : argument;
-      const literals = [...named.matchAll(/"([A-Za-z.]+)"/g)].map((match) => match[1]);
+      // In `kind === "cancel" ? "cancelTask" : kind === "reopen" ? "reopenTask" : "decideTask"`,
+      // the names are the ternary's results: right after a `?` or a `:`.
+      const literals = [
+        ...argument.matchAll(argument.includes("?") ? /[?:]\s*"([A-Za-z.]+)"/g : /"([A-Za-z.]+)"/g),
+      ].map((match) => match[1]);
       assert.ok(literals.length > 0, `${file}: an operation named by ${argument.trim()}`);
       for (const name of literals) names.add(name);
     }
@@ -724,6 +726,7 @@ const invitedMayNot = new Set([
   "boardTask",
   "cancelTask",
   "reopenTask",
+  "decideTask",
   "setBoard",
   "wakes.create",
   "wakes.revoke",

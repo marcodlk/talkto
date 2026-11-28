@@ -2025,112 +2025,118 @@ export const layer = Layer.effect(
       );
       const personId = M.ParticipantId.make(yield* ids.uuid());
       const box = Domain.outbox();
-      const operations = { cancel: "cancelTask", reopen: "reopenTask", decide: "decideTask" };
-      const result = yield* run(access, operations[input.kind], (tx) =>
-        Effect.gen(function* () {
-          const settings = yield* requireBoard(tx);
-          yield* Domain.expire(tx, box, ids, at);
-          const prior = yield* tx.board.request(access.grantId, input.requestKey);
-          if (prior !== null) {
-            if (prior.operation !== "person" || prior.inputHash !== inputHash)
-              return yield* conflict();
+      const result = yield* run(
+        access,
+        input.kind === "cancel"
+          ? "cancelTask"
+          : input.kind === "reopen"
+            ? "reopenTask"
+            : "decideTask",
+        (tx) =>
+          Effect.gen(function* () {
+            const settings = yield* requireBoard(tx);
+            yield* Domain.expire(tx, box, ids, at);
+            const prior = yield* tx.board.request(access.grantId, input.requestKey);
+            if (prior !== null) {
+              if (prior.operation !== "person" || prior.inputHash !== inputHash)
+                return yield* conflict();
+              const row = yield* tx.board.task(taskId);
+              if (row === null) return yield* Effect.die("A changed task is missing");
+              return {
+                outcome: empty<T.PersonResult>({
+                  task: yield* View.one(tx, place(access, origin), row),
+                  changed: false,
+                  canceled: [],
+                }),
+                message: null,
+              };
+            }
             const row = yield* tx.board.task(taskId);
-            if (row === null) return yield* Effect.die("A changed task is missing");
-            return {
-              outcome: empty<T.PersonResult>({
-                task: yield* View.one(tx, place(access, origin), row),
-                changed: false,
-                canceled: [],
-              }),
-              message: null,
-            };
-          }
-          const row = yield* tx.board.task(taskId);
-          if (row === null) return yield* notFound();
-          if (input.kind === "cancel" && Model.isFinal(row.state))
-            return yield* new E.TaskStateConflict({
-              message: `Task ${name(row)} is already ${row.state}.`,
-              state: row.state,
-            });
-          if (input.kind === "reopen" && row.state !== "failed") return yield* notFailed(row);
-          if (input.kind === "decide") {
-            if (row.state !== "blocked")
+            if (row === null) return yield* notFound();
+            if (input.kind === "cancel" && Model.isFinal(row.state))
               return yield* new E.TaskStateConflict({
-                message: `Task ${name(row)} is ${row.state}: it asks nothing to decide now.`,
+                message: `Task ${name(row)} is already ${row.state}.`,
                 state: row.state,
               });
-            const answers = row.blockKind === "needs_input";
-            if (answers !== (input.decision === "answer"))
-              return yield* invalid(
-                answers
-                  ? `Task ${name(row)} asks for an answer: decide with answer and its text in note.`
-                  : `Task ${name(row)} asks for approval: decide with approve or decline.`,
-              );
-          }
-          if (row.revision !== input.expectedRevision)
-            return yield* new E.RevisionConflict({
-              message: `This task changed. Read it again before ${{ cancel: "canceling", reopen: "reopening", decide: "deciding" }[input.kind]}.`,
-            });
-          const person =
-            (yield* tx.person(access.principalKey)) ??
-            (yield* TalkTo.addPerson(tx, access, profile, personId, Model.iso(at)));
-          const channelId = settings.channelId;
-          if (channelId === null) return yield* Effect.die("A board with tasks has no channel");
-          const common = {
-            row,
-            sender: person,
-            actor: { kind: "person", id: person.id },
-            reason: "by_person",
-            channelId,
-            metered: false,
-            at,
-          } as const;
-          const done =
-            input.kind === "cancel"
-              ? {
-                  ...(yield* cancelRow(tx, box, access, {
-                    ...common,
-                    body: input.reason ?? null,
-                  })),
-                  reopened: null,
-                }
-              : input.kind === "reopen"
+            if (input.kind === "reopen" && row.state !== "failed") return yield* notFailed(row);
+            if (input.kind === "decide") {
+              if (row.state !== "blocked")
+                return yield* new E.TaskStateConflict({
+                  message: `Task ${name(row)} is ${row.state}: it asks nothing to decide now.`,
+                  state: row.state,
+                });
+              const answers = row.blockKind === "needs_input";
+              if (answers !== (input.decision === "answer"))
+                return yield* invalid(
+                  answers
+                    ? `Task ${name(row)} asks for an answer: decide with answer and its text in note.`
+                    : `Task ${name(row)} asks for approval: decide with approve or decline.`,
+                );
+            }
+            if (row.revision !== input.expectedRevision)
+              return yield* new E.RevisionConflict({
+                message: `This task changed. Read it again before ${{ cancel: "canceling", reopen: "reopening", decide: "deciding" }[input.kind]}.`,
+              });
+            const person =
+              (yield* tx.person(access.principalKey)) ??
+              (yield* TalkTo.addPerson(tx, access, profile, personId, Model.iso(at)));
+            const channelId = settings.channelId;
+            if (channelId === null) return yield* Effect.die("A board with tasks has no channel");
+            const common = {
+              row,
+              sender: person,
+              actor: { kind: "person", id: person.id },
+              reason: "by_person",
+              channelId,
+              metered: false,
+              at,
+            } as const;
+            const done =
+              input.kind === "cancel"
                 ? {
-                    ...(yield* reopenRow(tx, box, access, {
+                    ...(yield* cancelRow(tx, box, access, {
                       ...common,
-                      body: input.note ?? null,
+                      body: input.reason ?? null,
                     })),
-                    canceled: [],
-                  }
-                : {
-                    ...(yield* decideRow(tx, box, access, {
-                      row,
-                      sender: person,
-                      decision: input.decision,
-                      body: input.note ?? null,
-                      channelId,
-                      at,
-                    })),
-                    canceled: [],
                     reopened: null,
-                  };
-          yield* record(tx, access, input.requestKey, "person", inputHash, done.after, at);
-          return {
-            outcome: {
-              data: {
-                task: yield* View.one(tx, place(access, origin), done.after),
-                changed: true,
-                canceled: done.canceled.slice(0, T.maxListed).map(View.summary),
-                ...present(
-                  "reopened",
-                  done.reopened?.slice(0, T.maxListed).map(View.summary) ?? null,
-                ),
-              },
-              included: done.message?.included ?? { participants: [], conversations: [] },
-            } satisfies M.Outcome<T.PersonResult>,
-            message: done.message,
-          };
-        }),
+                  }
+                : input.kind === "reopen"
+                  ? {
+                      ...(yield* reopenRow(tx, box, access, {
+                        ...common,
+                        body: input.note ?? null,
+                      })),
+                      canceled: [],
+                    }
+                  : {
+                      ...(yield* decideRow(tx, box, access, {
+                        row,
+                        sender: person,
+                        decision: input.decision,
+                        body: input.note ?? null,
+                        channelId,
+                        at,
+                      })),
+                      canceled: [],
+                      reopened: null,
+                    };
+            yield* record(tx, access, input.requestKey, "person", inputHash, done.after, at);
+            return {
+              outcome: {
+                data: {
+                  task: yield* View.one(tx, place(access, origin), done.after),
+                  changed: true,
+                  canceled: done.canceled.slice(0, T.maxListed).map(View.summary),
+                  ...present(
+                    "reopened",
+                    done.reopened?.slice(0, T.maxListed).map(View.summary) ?? null,
+                  ),
+                },
+                included: done.message?.included ?? { participants: [], conversations: [] },
+              } satisfies M.Outcome<T.PersonResult>,
+              message: done.message,
+            };
+          }),
       ).pipe(
         // A person's note is never metered, so the meter is never asked for capacity here.
         Effect.catchTag("CapacityRequired", () => Effect.die("A person's note was metered")),
