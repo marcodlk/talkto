@@ -25,7 +25,7 @@ export interface Holder {
 
 export const matches = (pathname: string) => pathname.startsWith(Files.routePrefix);
 
-const decodeReview = Schema.decodeUnknownOption(RV.ReviewId);
+const decodeReview = Schema.decodeUnknownOption(M.ReviewId);
 const decodeServer = Schema.decodeUnknownOption(M.ServerId);
 const decodePath = Schema.decodeUnknownOption(RV.FilePath);
 

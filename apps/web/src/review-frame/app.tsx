@@ -63,7 +63,7 @@ export function ReviewFrame({
   reviewId,
 }: {
   readonly serverId: M.ServerId;
-  readonly reviewId: RV.ReviewId;
+  readonly reviewId: M.ReviewId;
 }) {
   const api = useMemo(() => reviewApi(serverId, reviewId), [serverId, reviewId]);
   const [detail, setDetail] = useState<Detail | null>(null);

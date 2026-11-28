@@ -1,6 +1,5 @@
 import { Context, Effect, Encoding, Schema } from "effect";
 import type * as M from "@talkto/api/models";
-import type * as RV from "@talkto/api/reviews";
 
 /*
   HTML versions' files. Their bytes live in the deployment's transfer bucket (the `TRANSFERS`
@@ -82,7 +81,7 @@ const windowSeconds = 1_800;
 export const expiryFor = (nowMs: number) =>
   Math.ceil((nowMs / 1000 + addressSeconds) / windowSeconds) * windowSeconds;
 
-const mac = async (secret: string, reviewId: RV.ReviewId, version: number, expires: number) => {
+const mac = async (secret: string, reviewId: M.ReviewId, version: number, expires: number) => {
   const raw = Encoding.decodeBase64Url(secret);
   const key = await crypto.subtle.importKey(
     "raw",
@@ -103,14 +102,14 @@ export const newKey = () => Encoding.encodeBase64Url(crypto.getRandomValues(new 
 /** The token of one version's files address: `<version>.<expires>.<signature>`. */
 export const token = async (
   secret: string,
-  reviewId: RV.ReviewId,
+  reviewId: M.ReviewId,
   version: number,
   expires: number,
 ) => `${version}.${expires}.${await mac(secret, reviewId, version, expires)}`;
 /** The version a token opens, or null when it is malformed, forged or expired. */
 export const verify = async (
   secret: string,
-  reviewId: RV.ReviewId,
+  reviewId: M.ReviewId,
   value: string,
   nowMs: number,
 ): Promise<number | null> => {
@@ -130,7 +129,7 @@ export const verify = async (
 export const filesUrl = (
   origin: string,
   serverId: M.ServerId,
-  reviewId: RV.ReviewId,
+  reviewId: M.ReviewId,
   value: string,
 ) => `${origin}${routePrefix}${serverId}/${reviewId}/${value}/`;
 

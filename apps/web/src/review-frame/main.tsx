@@ -2,7 +2,6 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Option, Schema } from "effect";
 import * as M from "@talkto/api/models";
-import * as RV from "@talkto/api/reviews";
 import "@plannotator/ui/styles.css";
 import "@plannotator/ui/comment-card.css";
 import "./frame.css";
@@ -17,7 +16,7 @@ import { ReviewFrame } from "./app.js";
 configureViewer("You");
 const query = new URLSearchParams(location.search);
 const serverId = Schema.decodeUnknownOption(M.ServerId)(query.get("server"));
-const reviewId = Schema.decodeUnknownOption(RV.ReviewId)(query.get("review"));
+const reviewId = Schema.decodeUnknownOption(M.ReviewId)(query.get("review"));
 const root = document.getElementById("root");
 if (root !== null)
   createRoot(root).render(

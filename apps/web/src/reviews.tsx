@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type * as P from "@talkto/api/platform";
 import type * as M from "@talkto/api/models";
-import type * as RV from "@talkto/api/reviews";
 import { request } from "./api.js";
 import { AppLink, Notice } from "./components.js";
 import { useHuman, useServices } from "./session.js";
@@ -147,7 +146,7 @@ export function ReviewPage({
 }: {
   readonly accountId: P.AccountId;
   readonly serverId: M.ServerId;
-  readonly reviewId: RV.ReviewId | string;
+  readonly reviewId: M.ReviewId | string;
 }) {
   const path = useServerPath(accountId, serverId);
   const source = `/review-frame?${new URLSearchParams({ server: serverId, review: reviewId })}`;

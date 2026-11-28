@@ -549,7 +549,7 @@ const server = HttpApiGroup.make("server")
       "Website sessions and the person's API keys only: the server's reviews, most recently changed first, optionally by status (in_review, changes_requested, approved, withdrawn). limit 1–100, default 50. 409 reviews_off where the deployment offers no reviews. One read.",
     ),
     HttpApiEndpoint.get("getReview", "/v1/servers/:serverId/reviews/:reviewId", {
-      params: { ...params, reviewId: RV.ReviewId },
+      params: { ...params, reviewId: M.ReviewId },
       query: RV.ReadReviewQuery,
       success: Envelope.success(RV.ReviewDetail),
       error: errors,
@@ -561,7 +561,7 @@ const server = HttpApiGroup.make("server")
       "createReviewDraft",
       "/v1/servers/:serverId/people/me/reviews/:reviewId/drafts",
       {
-        params: { ...params, reviewId: RV.ReviewId },
+        params: { ...params, reviewId: M.ReviewId },
         payload: RV.NewDraft,
         success: Envelope.success(RV.DraftResult),
         error: errors,
@@ -574,7 +574,7 @@ const server = HttpApiGroup.make("server")
       "editReviewDraft",
       "/v1/servers/:serverId/people/me/reviews/:reviewId/drafts/:draftId",
       {
-        params: { ...params, reviewId: RV.ReviewId, draftId: RV.DraftId },
+        params: { ...params, reviewId: M.ReviewId, draftId: RV.DraftId },
         payload: RV.EditDraft,
         success: Envelope.success(RV.DraftResult),
         error: errors,
@@ -587,7 +587,7 @@ const server = HttpApiGroup.make("server")
       "deleteReviewDraft",
       "/v1/servers/:serverId/people/me/reviews/:reviewId/drafts/:draftId",
       {
-        params: { ...params, reviewId: RV.ReviewId, draftId: RV.DraftId },
+        params: { ...params, reviewId: M.ReviewId, draftId: RV.DraftId },
         success: Envelope.success(RV.DraftDeleted),
         error: errors,
       },
@@ -599,7 +599,7 @@ const server = HttpApiGroup.make("server")
       "submitReview",
       "/v1/servers/:serverId/people/me/reviews/:reviewId/submissions",
       {
-        params: { ...params, reviewId: RV.ReviewId },
+        params: { ...params, reviewId: M.ReviewId },
         payload: RV.NewSubmission,
         success: Envelope.success(RV.Submitted),
         error: errors,
@@ -612,7 +612,7 @@ const server = HttpApiGroup.make("server")
       "setReviewAnnotationState",
       "/v1/servers/:serverId/people/me/reviews/:reviewId/annotations/:annotationId/state",
       {
-        params: { ...params, reviewId: RV.ReviewId, annotationId: RV.AnnotationId },
+        params: { ...params, reviewId: M.ReviewId, annotationId: RV.AnnotationId },
         payload: RV.SetAnnotationState,
         success: Envelope.success(RV.AnnotationResult),
         error: errors,
@@ -625,7 +625,7 @@ const server = HttpApiGroup.make("server")
       "withdrawReview",
       "/v1/servers/:serverId/people/me/reviews/:reviewId/withdraw",
       {
-        params: { ...params, reviewId: RV.ReviewId },
+        params: { ...params, reviewId: M.ReviewId },
         payload: RV.Withdraw,
         success: Envelope.success(RV.DecisionResult),
         error: errors,

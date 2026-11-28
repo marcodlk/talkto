@@ -47,7 +47,7 @@ export interface NewComment {
 }
 
 /** One review's routes. */
-export const reviewApi = (serverId: M.ServerId, reviewId: RV.ReviewId) => {
+export const reviewApi = (serverId: M.ServerId, reviewId: M.ReviewId) => {
   const client = Effect.runSync(
     HttpApiClient.make(Api, { baseUrl: location.origin }).pipe(
       Effect.provide(FetchHttpClient.layer),

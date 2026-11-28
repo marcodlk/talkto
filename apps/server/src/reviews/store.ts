@@ -9,7 +9,7 @@ type Read<A> = Effect.Effect<A, StorageUnavailable>;
 /** Filters of a review list: a status or all, after a (updated_at, id) key, most recent first. */
 export interface ListFilter {
   readonly status: RV.Status | null;
-  readonly after: { readonly updatedAt: number; readonly id: RV.ReviewId } | null;
+  readonly after: { readonly updatedAt: number; readonly id: M.ReviewId } | null;
   readonly limit: number;
 }
 
@@ -18,7 +18,7 @@ export interface ListFilter {
  * one or a few local statements; the rules live in reviews/service.ts.
  */
 export interface ReviewStore {
-  readonly doc: (id: RV.ReviewId) => Read<Model.DocRow | null>;
+  readonly doc: (id: M.ReviewId) => Read<Model.DocRow | null>;
   /** The document a publishing call created, by its grant and request key. */
   readonly docByRequest: (
     grantId: M.GrantId,
@@ -29,28 +29,28 @@ export interface ReviewStore {
   readonly saveDoc: (row: Model.DocRow) => Read<void>;
   readonly list: (filter: ListFilter) => Read<ReadonlyArray<Model.DocRow>>;
   /** Open threads on each document's current version, its outdated threads and its format. */
-  readonly counts: (ids: ReadonlyArray<RV.ReviewId>) => Read<ReadonlyMap<string, Model.Counts>>;
+  readonly counts: (ids: ReadonlyArray<M.ReviewId>) => Read<ReadonlyMap<string, Model.Counts>>;
 
-  readonly version: (docId: RV.ReviewId, number: number) => Read<Model.VersionRow | null>;
+  readonly version: (docId: M.ReviewId, number: number) => Read<Model.VersionRow | null>;
   /** The version a revising call created, by its grant and request key. */
   readonly versionByRequest: (
     grantId: M.GrantId,
     requestKey: M.RequestKey,
   ) => Read<Model.VersionRow | null>;
-  readonly versions: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.VersionInfoRow>>;
+  readonly versions: (docId: M.ReviewId) => Read<ReadonlyArray<Model.VersionInfoRow>>;
   readonly insertVersion: (row: Model.VersionRow) => Read<void>;
 
   /** Every published thread and reply of a document, oldest first. */
-  readonly annotations: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.AnnotationRow>>;
+  readonly annotations: (docId: M.ReviewId) => Read<ReadonlyArray<Model.AnnotationRow>>;
   readonly annotation: (id: RV.AnnotationId) => Read<Model.AnnotationRow | null>;
-  readonly annotationCount: (docId: RV.ReviewId) => Read<number>;
+  readonly annotationCount: (docId: M.ReviewId) => Read<number>;
   readonly insertAnnotation: (row: Model.AnnotationRow) => Read<void>;
   /** Write a thread's version, anchor, state and resolution. */
   readonly saveThread: (row: Model.AnnotationRow) => Read<void>;
 
   /** One reviewer's drafts on a document, oldest first. */
   readonly drafts: (
-    docId: RV.ReviewId,
+    docId: M.ReviewId,
     authorId: M.ParticipantId,
   ) => Read<ReadonlyArray<Model.DraftRow>>;
   readonly draft: (id: RV.DraftId) => Read<Model.DraftRow | null>;
@@ -64,7 +64,7 @@ export interface ReviewStore {
   readonly deleteDraft: (id: RV.DraftId) => Read<void>;
 
   /** Every submission on a document, oldest first. */
-  readonly submissions: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.SubmissionRow>>;
+  readonly submissions: (docId: M.ReviewId) => Read<ReadonlyArray<Model.SubmissionRow>>;
   readonly submissionByRequest: (
     grantId: M.GrantId,
     requestKey: M.RequestKey,

@@ -29,7 +29,7 @@ const submissionColumns = `id, doc_id AS docId, version, reviewer_participant_id
 
 const nullable = <S extends Schema.Top>(schema: S) => Schema.NullOr(schema);
 const versionRow = Schema.Struct({
-  docId: RV.ReviewId,
+  docId: M.ReviewId,
   number: RV.VersionNumber,
   markdown: nullable(RV.Markdown),
   site: nullable(Schema.fromJsonString(Model.Manifest)),
@@ -90,7 +90,7 @@ const placeBindings = (value: Model.Place | null): ReadonlyArray<SqlStorageValue
 
 const annotationRow = Schema.Struct({
   id: RV.AnnotationId,
-  docId: RV.ReviewId,
+  docId: M.ReviewId,
   parentId: nullable(RV.AnnotationId),
   submissionId: RV.SubmissionId,
   version: nullable(RV.VersionNumber),
@@ -134,7 +134,7 @@ const toAnnotation = (row: typeof annotationRow.Type): Model.AnnotationRow => {
 };
 const draftRow = Schema.Struct({
   id: RV.DraftId,
-  docId: RV.ReviewId,
+  docId: M.ReviewId,
   authorId: M.ParticipantId,
   parentId: nullable(RV.AnnotationId),
   version: nullable(RV.VersionNumber),
@@ -170,7 +170,7 @@ const toDraft = (row: typeof draftRow.Type): Model.DraftRow | null => {
       };
 };
 const countRow = Schema.Struct({
-  docId: RV.ReviewId,
+  docId: M.ReviewId,
   open: M.Count,
   outdated: M.Count,
   site: M.Count,

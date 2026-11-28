@@ -10,7 +10,7 @@ import * as RV from "@talkto/api/reviews";
 const nullable = <S extends Schema.Top>(schema: S) => Schema.NullOr(schema);
 /** One published document. */
 export const DocRow = Schema.Struct({
-  id: RV.ReviewId,
+  id: M.ReviewId,
   conversationId: M.ConversationId,
   title: RV.Title,
   authorId: M.ParticipantId,
@@ -52,7 +52,7 @@ export type Content =
   | { readonly kind: "site"; readonly manifest: Manifest };
 /** One version with its body. */
 export interface VersionRow {
-  readonly docId: RV.ReviewId;
+  readonly docId: M.ReviewId;
   readonly number: number;
   readonly content: Content;
   readonly bytes: number;
@@ -95,7 +95,7 @@ export interface Thread extends Place {
 /** One published comment thread or reply. */
 export interface AnnotationRow {
   readonly id: RV.AnnotationId;
-  readonly docId: RV.ReviewId;
+  readonly docId: M.ReviewId;
   /** The thread a reply belongs to; null on a thread. */
   readonly parentId: RV.AnnotationId | null;
   readonly submissionId: RV.SubmissionId;
@@ -112,7 +112,7 @@ export type DraftTarget =
 /** One unsubmitted draft; only its author reads it. */
 export interface DraftRow {
   readonly id: RV.DraftId;
-  readonly docId: RV.ReviewId;
+  readonly docId: M.ReviewId;
   readonly authorId: M.ParticipantId;
   readonly target: DraftTarget;
   readonly body: RV.CommentBody;
@@ -126,7 +126,7 @@ export interface DraftRow {
 /** One submitted review. */
 export const SubmissionRow = Schema.Struct({
   id: RV.SubmissionId,
-  docId: RV.ReviewId,
+  docId: M.ReviewId,
   version: RV.VersionNumber,
   reviewerId: M.ParticipantId,
   kind: RV.SubmissionKind,
@@ -154,7 +154,7 @@ export interface Counts {
  * opens it is a guest or a member of the organization: the shared path serves guests, and the web
  * app sends a member on to the organization's route, as for a task (board/model.ts `taskUrl`).
  */
-export const reviewUrl = (origin: string, serverId: M.ServerId, id: RV.ReviewId) =>
+export const reviewUrl = (origin: string, serverId: M.ServerId, id: M.ReviewId) =>
   `${origin}/app/shared/${serverId}/reviews/${id}`;
 
 /** Epoch milliseconds to the ISO timestamp replies carry. */

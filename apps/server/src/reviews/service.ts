@@ -64,7 +64,7 @@ export type SubmitInput = {
 );
 /** What the files route asks for: one file of a version, behind its signed token. */
 export interface FileRequest {
-  readonly reviewId: RV.ReviewId;
+  readonly reviewId: M.ReviewId;
   readonly token: string;
   readonly path: string;
 }
@@ -112,7 +112,7 @@ export interface Interface {
   readonly read: (
     access: AccessContext,
     reader: Reader,
-    input: { readonly reviewId: RV.ReviewId; readonly version?: number; readonly path?: string },
+    input: { readonly reviewId: M.ReviewId; readonly version?: number; readonly path?: string },
     origin: string,
   ) => Response<RV.ReviewDetail, Acting | E.ReviewNotFound | E.InvalidInput>;
   readonly list: (
@@ -124,14 +124,14 @@ export interface Interface {
   readonly draft: (
     access: AccessContext,
     person: TalkTo.PersonProfile,
-    reviewId: RV.ReviewId,
+    reviewId: M.ReviewId,
     input: RV.NewDraft,
     origin: string,
   ) => Response<RV.DraftResult, Changing | E.InvalidInput>;
   readonly editDraft: (
     access: AccessContext,
     person: TalkTo.PersonProfile,
-    reviewId: RV.ReviewId,
+    reviewId: M.ReviewId,
     draftId: RV.DraftId,
     input: RV.EditDraft,
     origin: string,
@@ -139,21 +139,21 @@ export interface Interface {
   readonly deleteDraft: (
     access: AccessContext,
     person: TalkTo.PersonProfile,
-    reviewId: RV.ReviewId,
+    reviewId: M.ReviewId,
     draftId: RV.DraftId,
     origin: string,
   ) => Response<RV.DraftDeleted, E.ReviewNotFound>;
   readonly submit: (
     access: AccessContext,
     actor: Actor,
-    reviewId: RV.ReviewId,
+    reviewId: M.ReviewId,
     input: SubmitInput,
     origin: string,
   ) => Response<RV.Submitted, Acting | Metering.Failure | Changing | E.InvalidInput | E.Forbidden>;
   readonly setState: (
     access: AccessContext,
     actor: Actor,
-    reviewId: RV.ReviewId,
+    reviewId: M.ReviewId,
     annotationId: RV.AnnotationId,
     state: "resolved" | "open",
     origin: string,
@@ -161,7 +161,7 @@ export interface Interface {
   readonly withdraw: (
     access: AccessContext,
     person: TalkTo.PersonProfile,
-    reviewId: RV.ReviewId,
+    reviewId: M.ReviewId,
     input: RV.Withdraw,
     origin: string,
   ) => Response<RV.DecisionResult, E.ReviewNotFound | E.ReviewStateConflict | E.Forbidden>;
@@ -209,13 +209,13 @@ type Fingerprinted =
     }
   | {
       readonly participantId: M.ParticipantId;
-      readonly reviewId: RV.ReviewId;
+      readonly reviewId: M.ReviewId;
       readonly markdown: RV.Markdown | undefined;
       readonly site: RV.Site | undefined;
       readonly note: RV.Note | undefined;
     }
   | {
-      readonly reviewId: RV.ReviewId;
+      readonly reviewId: M.ReviewId;
       readonly actor: M.ParticipantId | "person";
       readonly kind: RV.SubmissionKind;
       readonly summary: RV.Summary | undefined;
@@ -285,7 +285,7 @@ const ListCursor = Schema.Struct({
   kind: Schema.Literal("review_list"),
   status: Schema.NullOr(RV.Status),
   updatedAt: M.Count,
-  id: RV.ReviewId,
+  id: M.ReviewId,
 });
 const encode = (value: typeof ListCursor.Type) =>
   M.Cursor.make(Encoding.encodeBase64Url(JSON.stringify(value)));
@@ -641,7 +641,7 @@ export const layer = Layer.effect(
     });
     const requireDoc = Effect.fn("Reviews.requireDoc")(function* (
       tx: Store.Session,
-      id: RV.ReviewId,
+      id: M.ReviewId,
     ) {
       const row = yield* tx.reviews.doc(id);
       if (row === null) return yield* notFound();
@@ -649,7 +649,7 @@ export const layer = Layer.effect(
     });
     const requireActive = Effect.fn("Reviews.requireActive")(function* (
       tx: Store.Session,
-      id: RV.ReviewId,
+      id: M.ReviewId,
     ) {
       const row = yield* requireDoc(tx, id);
       if (Status.isFinal(row.status)) return yield* finished(row);
@@ -808,7 +808,7 @@ export const layer = Layer.effect(
     /** A version's body in a reply: its Markdown, or its files and the address serving them. */
     const bodyOf = Effect.fn("Reviews.bodyOf")(function* (
       access: AccessContext,
-      reviewId: RV.ReviewId,
+      reviewId: M.ReviewId,
       version: Model.VersionRow,
       secret: string,
       origin: string,
@@ -844,7 +844,7 @@ export const layer = Layer.effect(
     const peek = Effect.fn("Reviews.peek")(function* (
       access: AccessContext,
       operation: string,
-      reviewId: RV.ReviewId,
+      reviewId: M.ReviewId,
     ) {
       return yield* run(access, operation, (tx) =>
         Effect.gen(function* () {
@@ -961,7 +961,7 @@ export const layer = Layer.effect(
                   message:
                     "Only the two participants of a direct chat can publish into it. Choose a channel or your own direct chat.",
                 });
-              const id = RV.ReviewId.make(yield* ids.uuid());
+              const id = M.ReviewId.make(yield* ids.uuid());
               const url = Model.reviewUrl(origin, access.serverId, id);
               const pages =
                 body.content.kind === "site"

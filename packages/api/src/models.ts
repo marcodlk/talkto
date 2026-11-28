@@ -38,6 +38,10 @@ export type MessageId = typeof MessageId.Type;
 export const TaskId = uuid.pipe(Schema.brand("TaskId"));
 /** Parsed task identity. */
 export type TaskId = typeof TaskId.Type;
+/** Stable identity of a review document. */
+export const ReviewId = uuid.pipe(Schema.brand("ReviewId"));
+/** Parsed review identity. */
+export type ReviewId = typeof ReviewId.Type;
 /** Human-readable name with ASCII case-insensitive uniqueness. */
 export const Name = Schema.Trim.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)).pipe(
   Schema.brand("Name"),

@@ -79,10 +79,6 @@ const oneLine = Schema.makeFilter((value: string) => !/[\r\n]/.test(value), {
   message: "Expected one line of text",
 });
 
-/** Stable identity of a review document. */
-export const ReviewId = uuid.pipe(Schema.brand("ReviewId"));
-/** Parsed review identity. */
-export type ReviewId = typeof ReviewId.Type;
 /** Stable identity of one comment or reply. */
 export const AnnotationId = uuid.pipe(Schema.brand("ReviewAnnotationId"));
 /** Parsed comment identity. */
@@ -365,7 +361,7 @@ export type PublishReview = typeof PublishReview.Type;
 export const ReviseReview = Schema.Struct({
   ...agent,
   requestKey: M.RequestKey,
-  reviewId: ReviewId,
+  reviewId: M.ReviewId,
   ...content,
   note: Note,
 })
@@ -379,7 +375,7 @@ export type ReviseReview = typeof ReviseReview.Type;
  */
 export const ReadReview = Schema.Struct({
   ...agent,
-  reviewId: ReviewId,
+  reviewId: M.ReviewId,
   version: Schema.optionalKey(VersionNumber),
   path: Schema.optionalKey(FilePath),
 }).annotate(strict);
@@ -407,7 +403,7 @@ export type SubmittedReply = typeof SubmittedReply.Type;
 export const SubmitReview = Schema.Struct({
   ...agent,
   requestKey: M.RequestKey,
-  reviewId: ReviewId,
+  reviewId: M.ReviewId,
   comments: Schema.optionalKey(
     Schema.Array(SubmittedComment).check(Schema.isMaxLength(maxSubmitted)),
   ),
@@ -420,7 +416,7 @@ export type SubmitReview = typeof SubmitReview.Type;
 /** `resolve_annotation` as agents call it; `state: "open"` reopens a resolved thread. */
 export const ResolveAnnotation = Schema.Struct({
   ...agent,
-  reviewId: ReviewId,
+  reviewId: M.ReviewId,
   annotationId: AnnotationId,
   state: Schema.optionalKey(Schema.Literals(["resolved", "open"])),
 }).annotate(strict);
@@ -510,7 +506,7 @@ export type Withdraw = typeof Withdraw.Type;
 
 /** One document as lists show it. */
 export const ReviewSummary = Schema.Struct({
-  id: ReviewId,
+  id: M.ReviewId,
   title: Title,
   status: Schema.String,
   /** The current version's format: markdown or site (HTML files). */
