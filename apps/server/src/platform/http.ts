@@ -24,6 +24,8 @@ export class RequestContext extends Context.Service<
     readonly signIn?: "cloudflare-access" | "better-auth";
     /** Set where the deployment offers task boards (`TALKTO_BOARD=on`). */
     readonly boards?: boolean;
+    /** Set where the deployment offers document reviews (`TALKTO_REVIEWS=on`). */
+    readonly reviews?: boolean;
   }
 >()("@talkto/platform/RequestContext") {}
 /** An exhausted invitation budget: 429 with the retry time; the Worker adds Retry-After. */
@@ -146,6 +148,7 @@ const handlers = HttpApiBuilder.group(P.Api, "platform", (routes) =>
                     instructionsUrl,
                     ...present("signIn", context.signIn),
                     ...present("boards", context.boards === true ? (true as const) : null),
+                    ...present("reviews", context.reviews === true ? (true as const) : null),
                   },
                 };
               }),

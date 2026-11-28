@@ -1151,6 +1151,7 @@ export function makeWorker(
                         meta: requestMeta,
                         evidence,
                         boards: BoardSettings.fromEnv(env),
+                        reviews: ReviewSettings.fromEnv(env),
                         ...present("signIn", auth.signIn),
                       }),
                     ),

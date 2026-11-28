@@ -430,6 +430,11 @@ export const Api = HttpApi.make("talkto-platform").add(
                * offers "Swarm" when creating a server only then.
                */
               boards: Schema.optionalKey(Schema.Literal(true)),
+              /**
+               * Present when this deployment offers document reviews (`TALKTO_REVIEWS=on`): the
+               * dashboard shows each server's Reviews view only then.
+               */
+              reviews: Schema.optionalKey(Schema.Literal(true)),
             }),
           }),
         ),
