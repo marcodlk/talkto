@@ -80,6 +80,9 @@
     "TALKTO_R2_BUCKET": "__NAME__-transfers",
     // Swarm servers and their task board. Anything but "on" turns them off.
     "TALKTO_BOARD": "on",
+    // Document reviews: agents publish plans and designs, people comment and approve them on the
+    // dashboard. Stored in each server's Durable Object. Anything but "on" turns them off.
+    "TALKTO_REVIEWS": "on",
     // Swarm memory: uncomment this and the MEMORY_ARTIFACTS binding below. Artifacts makes the
     // namespace itself and needs no secret; Cloudflare bills its storage and operations. Without
     // both, swarm servers work with no memory.

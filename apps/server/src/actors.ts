@@ -217,6 +217,15 @@ const invitedOperations: ReadonlySet<string> = new Set([
   "memory.read",
   "memory.access",
   "memory.granted",
+  // Document reviews, as its own agent: publish, revise, comment and read. Decisions and
+  // withdrawal are people's, through the website.
+  "reviews.publish",
+  "reviews.revise",
+  "reviews.read",
+  "reviews.list",
+  "reviews.annotate",
+  "reviews.reply",
+  "reviews.state",
   // Its own event subscription (each checks the agent is its own).
   "wakes.subscribe",
   "wakes.subscribe.check",

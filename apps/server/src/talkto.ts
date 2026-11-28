@@ -661,7 +661,7 @@ const invalidCursor = () =>
   new E.InvalidCursor({ message: "The continuation token does not match this request." });
 const scope = (serverId: M.ServerId) => ({ version: 1 as const, serverId });
 
-const direct = Effect.fn("TalkTo.resolveDirect")(function* (
+export const direct = Effect.fn("TalkTo.resolveDirect")(function* (
   tx: Store.Session,
   access: AccessContext,
   input: I.OpenDirectConversation,
@@ -678,7 +678,7 @@ const direct = Effect.fn("TalkTo.resolveDirect")(function* (
   return yield* pairDirect(tx, access, input.participantId, input.recipientId, id, createdAt);
 });
 /** The existing direct chat between two checked, different participants, or a new one. */
-const pairDirect = Effect.fn("TalkTo.pairDirect")(function* (
+export const pairDirect = Effect.fn("TalkTo.pairDirect")(function* (
   tx: Store.Session,
   access: AccessContext,
   openerId: M.ParticipantId,

@@ -208,6 +208,8 @@ export async function start(t, options = {}) {
     TALKTO_FREE_CLAIM_CAP: options.freeClaimCap ? "on" : "off",
     // Swarm memory is off unless a test asks; it then runs on the fake Git store (memory-fake.ts).
     TALKTO_MEMORY: options.memory ? "on" : "off",
+    // Document reviews are off unless a test asks.
+    TALKTO_REVIEWS: options.reviews ? "on" : "off",
     // `memoryBinding: false` keeps the switch on with no store, as a deployment without the binding.
     TEST_FAKE_MEMORY: options.memory && options.memoryBinding !== false ? "true" : "false",
   };

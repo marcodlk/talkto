@@ -62,6 +62,8 @@ import * as WakePolicy from "./wakes/policy.js";
 import * as Wakes from "./wakes/service.js";
 import * as Board from "./board/service.js";
 import * as BoardSettings from "./board/settings.js";
+import * as Reviews from "./reviews/service.js";
+import * as ReviewSettings from "./reviews/settings.js";
 import * as Memory from "./memory/service.js";
 import * as MemoryModel from "./memory/model.js";
 import * as MemoryBindings from "./memory/bindings.js";
@@ -243,6 +245,16 @@ export class TalkToServer extends DurableObject<Env> {
       Layer.provide(identifiers),
       Layer.provide(Layer.succeed(Board.Deployment, this.boardDeployment(env))),
     );
+    // Document reviews post ordinary messages, so they share the meter, watches and wakes.
+    const reviews = Reviews.layer.pipe(
+      Layer.provide(Sqlite.layer(ctx.storage)),
+      Layer.provide(ownership),
+      Layer.provide(meter),
+      Layer.provide(updateSignal),
+      Layer.provide(schedule),
+      Layer.provide(identifiers),
+      Layer.provide(Layer.succeed(Reviews.Deployment, { enabled: ReviewSettings.fromEnv(env) })),
+    );
     const application = TalkTo.layer.pipe(
       Layer.provide(Sqlite.layer(ctx.storage)),
       Layer.provide(ownership),
@@ -295,6 +307,7 @@ export class TalkToServer extends DurableObject<Env> {
       Layer.merge(wakes),
       Layer.merge(board),
       Layer.merge(memory),
+      Layer.merge(reviews),
     );
     this.application = application;
     this.web = Http.makeHandler(application);
