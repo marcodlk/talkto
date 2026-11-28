@@ -3,7 +3,10 @@
   "compilerOptions": {
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    // The document viewer ships source written for looser settings: check against its declared
+    // surface instead (src/review-frame/plannotator/README.md). Vite bundles the real package.
+    "paths": { "@plannotator/ui/*": ["./src/review-frame/plannotator/*"] }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]
 }

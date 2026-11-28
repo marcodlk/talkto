@@ -1,0 +1,351 @@
+/*
+  The review frame's own chrome, drawn with the document viewer's theme tokens (--background,
+  --card, --border and the rest, from @plannotator/ui/styles.css) so the page reads as one surface.
+  Fonts are TalkTo's dashboard fonts, served by TalkTo.
+*/
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/geist-variable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Paper Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("/fonts/paper-mono-variable.woff2") format("woff2");
+}
+/* TalkTo's dashboard colours (brand-app.css) in the viewer's roles, over its default theme. */
+:root.theme-plannotator {
+  --background: #0a0a0a;
+  --foreground: #f2f2ee;
+  --card: #121212;
+  --card-foreground: #f2f2ee;
+  --popover: #1a1c18;
+  --popover-foreground: #f2f2ee;
+  --primary: #ff7aff;
+  --primary-foreground: #0a0a0a;
+  --muted: #1a1c18;
+  --muted-foreground: #a8a8a1;
+  --border: #262722;
+  --input: #1a1c18;
+  --ring: #f01ef0;
+  --code-bg: #1a1c18;
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "Paper Mono", ui-monospace, monospace;
+  --rf-approve: #86f51f;
+  --rf-request: #efaca4;
+}
+:root.theme-plannotator.light {
+  --background: #f4f4f1;
+  --foreground: #151515;
+  --card: #ffffff;
+  --card-foreground: #151515;
+  --popover: #ffffff;
+  --popover-foreground: #151515;
+  --primary: #a300a3;
+  --primary-foreground: #ffffff;
+  --muted: #ecece7;
+  --muted-foreground: #585853;
+  --border: #deded8;
+  --input: #ecece7;
+  --ring: #a300a3;
+  --code-bg: #ecece7;
+  --rf-approve: #2f6b00;
+  --rf-request: #9c3028;
+}
+html,
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+.rf-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  font-size: 14px;
+}
+.rf-status,
+.rf-empty {
+  color: var(--muted-foreground);
+  padding: 24px;
+}
+.rf-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.rf-title h1 {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+.rf-title p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  margin: 0;
+  color: var(--muted-foreground);
+}
+.rf-chip {
+  display: inline-block;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.rf-in_review {
+  color: var(--primary);
+}
+.rf-changes_requested {
+  color: var(--rf-request);
+}
+.rf-approved {
+  color: var(--rf-approve);
+}
+.rf-withdrawn {
+  color: var(--muted-foreground);
+}
+.rf-versions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.rf-versions select,
+.rf-shell textarea {
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+}
+.rf-shell button {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 12px;
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.rf-shell button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.rf-shell button:focus-visible,
+.rf-shell textarea:focus-visible,
+.rf-shell select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.rf-toggle.rf-on,
+.rf-tab.rf-on {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.rf-shell .rf-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--primary);
+  text-decoration: underline;
+}
+.rf-note,
+.rf-error {
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.rf-error {
+  color: var(--rf-request);
+}
+.rf-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  flex: 1;
+  min-height: 0;
+}
+.rf-document {
+  min-width: 0;
+  padding: 8px 12px 24px;
+}
+.rf-threads {
+  border-left: 1px solid var(--border);
+  padding: 12px;
+  overflow: auto;
+  max-height: calc(100vh - 120px);
+  position: sticky;
+  top: 0;
+}
+.rf-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.rf-tab span {
+  color: var(--muted-foreground);
+  margin-left: 2px;
+}
+.rf-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.rf-thread {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  padding: 10px;
+  cursor: pointer;
+}
+.rf-thread.rf-selected {
+  border-color: var(--primary);
+}
+.rf-thread-outdated {
+  opacity: 0.85;
+  border-style: dashed;
+}
+.rf-quote {
+  margin: 0 0 8px;
+  padding-left: 8px;
+  border-left: 3px solid var(--primary);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.rf-badge {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--rf-request);
+}
+.rf-badge.rf-carried {
+  color: var(--muted-foreground);
+}
+.rf-comment + .rf-comment {
+  margin-top: 8px;
+}
+.rf-reply-comment {
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
+.rf-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.rf-meta strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.rf-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rf-suggestion {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.rf-suggestion span {
+  color: var(--muted-foreground);
+}
+.rf-suggestion pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--muted);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
+.rf-reply {
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
+}
+.rf-reply textarea,
+.rf-decide textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+.rf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.rf-shell .rf-quiet {
+  background: none;
+}
+.rf-decisions {
+  position: sticky;
+  bottom: 0;
+  /* Above the viewer, which draws itself at z-index 50. */
+  z-index: 60;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+  padding: 10px 20px 12px;
+}
+.rf-decide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+.rf-decide .rf-actions {
+  justify-content: flex-start;
+}
+.rf-shell .rf-approve {
+  border-color: var(--rf-approve);
+  color: var(--rf-approve);
+}
+.rf-shell .rf-request {
+  border-color: var(--rf-request);
+  color: var(--rf-request);
+}
+.rf-final {
+  margin: 0;
+  color: var(--muted-foreground);
+}
+.rf-history {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  max-height: 96px;
+  overflow: auto;
+}
+.rf-history strong {
+  color: var(--foreground);
+}
+@media (max-width: 760px) {
+  .rf-body {
+    grid-template-columns: 1fr;
+  }
+  .rf-threads {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    position: static;
+    max-height: none;
+  }
+  .rf-decide {
+    grid-template-columns: 1fr;
+  }
+}

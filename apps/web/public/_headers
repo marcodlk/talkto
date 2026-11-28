@@ -1,0 +1,6 @@
+# Workers Static Assets headers (https://developers.cloudflare.com/workers/static-assets/headers/).
+# The review frame loads only from TalkTo's own origin; the same policy is in review-frame.html.
+/review-frame
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin

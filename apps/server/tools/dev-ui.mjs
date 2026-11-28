@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { resolve, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { start } from "../test/platform-harness.mjs";
@@ -7,6 +8,9 @@ import { start } from "../test/platform-harness.mjs";
 // Test-only composition: real Worker, D1, Durable Objects, JWT and sealed sessions;
 // the external WorkOS provider is controlled. No production credentials are used.
 const cleanup = [];
+/** The fixture's port: 5174 unless TALKTO_UI_PORT names another, for a machine where it is taken. */
+const port = Number(process.env.TALKTO_UI_PORT ?? 5174);
+const local = `http://localhost:${port}`;
 // Auto-start is on, so the connect walkthrough shows its wake steps as production does.
 const app = await start(
   {
@@ -99,10 +103,24 @@ const mime = {
   ".woff2": "font/woff2",
   ".svg": "image/svg+xml",
   ".html": "text/html",
+  ".wasm": "application/wasm",
+};
+/** The review frame's policy, as Workers Static Assets sends it (apps/web/public/_headers). */
+const frameHeaders = async () => {
+  const rules = await readFile(`${root}/_headers`, "utf8").catch(() => "");
+  const block = rules.split(/\n(?=\/)/u).find((item) => item.startsWith("/review-frame\n")) ?? "";
+  return Object.fromEntries(
+    block
+      .split("\n")
+      .slice(1)
+      .map((line) => line.trim())
+      .filter((line) => !line.startsWith("#") && line.includes(":"))
+      .map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]),
+  );
 };
 const server = createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, "http://localhost:5174");
+    const url = new URL(req.url, local);
     if (url.pathname === "/__test/viewport") {
       res.setHeader("content-type", "text/html");
       res.end(
@@ -184,10 +202,7 @@ const server = createServer(async (req, res) => {
         headers: {
           cookie: req.headers.cookie ?? "",
           "content-type": "application/json",
-          origin:
-            req.headers.origin === "http://localhost:5174"
-              ? "https://talkto.test"
-              : (req.headers.origin ?? ""),
+          origin: req.headers.origin === local ? "https://talkto.test" : (req.headers.origin ?? ""),
         },
         body: bytes.length ? Buffer.concat(bytes) : undefined,
         redirect: "manual",
@@ -223,7 +238,12 @@ const server = createServer(async (req, res) => {
       res.end();
       return;
     }
-    const asset = extname(path) ? path : `${root}/index.html`;
+    // An extensionless path with a page of its own (/review-frame) gets it, as Workers Static
+    // Assets does; the dashboard's routes get the shell.
+    const page = !extname(path) && existsSync(`${path}.html`);
+    const asset = extname(path) ? path : page ? `${path}.html` : `${root}/index.html`;
+    if (page && url.pathname === "/review-frame")
+      for (const [name, value] of Object.entries(await frameHeaders())) res.setHeader(name, value);
     res.setHeader("content-type", mime[extname(asset)] ?? "application/octet-stream");
     res.end(await readFile(asset));
   } catch (error) {
@@ -232,8 +252,8 @@ const server = createServer(async (req, res) => {
     res.end("Test fixture failed");
   }
 });
-server.listen(5174, "127.0.0.1", () =>
-  console.log(`UI fixture: http://localhost:5174/__test/login\nAccount: ${account.id}`),
+server.listen(port, "127.0.0.1", () =>
+  console.log(`UI fixture: ${local}/__test/login\nAccount: ${account.id}`),
 );
 process.on("SIGINT", async () => {
   server.close();

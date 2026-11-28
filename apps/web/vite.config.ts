@@ -44,6 +44,10 @@ export default defineConfig(({ mode }) => ({
     ),
   },
   plugins: [react()],
-  build: { sourcemap: "hidden" },
+  build: {
+    sourcemap: "hidden",
+    // The review frame is its own page: the document viewer's Tailwind styles load only there.
+    rollupOptions: { input: { index: "index.html", "review-frame": "review-frame.html" } },
+  },
   server,
 }));
