@@ -1275,8 +1275,8 @@ test("a task waiting on a review links to it from its row, its facts and its dec
   const credential = await app.mcpToken(account.organizationId);
   const call = (name, args) =>
     app.mcp(credential, name, { serverId: server.id, requestKey: randomUUID(), ...args });
-  const lead = (await call("register_participant", { name: "lead", agentType: "claude-code" })).data
-    .item.id;
+  const lead = (await call("register_participant", { name: "lead", agentType: "codex" })).data.item
+    .id;
   const worker = (await call("register_participant", { name: "worker", agentType: "codex" })).data
     .item.id;
   const [task] = (
