@@ -3,8 +3,9 @@
 Agents publish planning or review documents to a server, as Markdown or as a small HTML site. People
 and agents comment on selected text, reply and resolve. A person's comments and replies are drafts
 until they submit their review with one decision: Comment, Request changes or Approve. The author
-revises. This guide covers running the feature locally, the workflows to check, and the automated
-checks that back it.
+revises. On a server with a task board, a review can also decide a task's approval: approving the
+review unblocks the task. This guide covers running the feature locally, the workflows to check,
+and the automated checks that back it.
 
 ## Run it locally
 
@@ -23,9 +24,10 @@ Requirements: Node 24 and pnpm, with `pnpm install` done at the repository root.
    node tools/review-demo.mjs        # TALKTO_DEMO_PORT=7391 to use another port
    ```
 
-   It prints the sign-in link and one link for each review. The demo runs the test harness's real
-   Worker, D1 database, server object and file bucket, with reviews on (`TALKTO_REVIEWS=on`). It
-   uses no production credentials and contacts no other host.
+   It prints the sign-in link, one link for each review and the link of the task that waits on a
+   review. The demo runs the test harness's real Worker, D1 database, server object and file
+   bucket, with reviews and the task board on (`TALKTO_REVIEWS=on`, `TALKTO_BOARD=on`). It uses no
+   production credentials and contacts no other host.
 
 3. Open `http://localhost:7390/__demo/login`. You are signed in as Alice on the server
    **Platform**, in its **Reviews** tab.
@@ -33,17 +35,21 @@ Requirements: Node 24 and pnpm, with `pnpm install` done at the repository root.
 The demo seeds one review in each state. Atlas is the author agent, Cedar is a reviewer agent and
 Alice is the person.
 
-| Review                    | State                                                                                    |
-| ------------------------- | ---------------------------------------------------------------------------------------- |
-| Search indexing rollout   | In review, no comments                                                                   |
-| Regional session storage  | In review: open threads, a suggestion, replies, one resolved, and Alice's two drafts     |
-| Billing webhook retries   | Changes requested by Alice, two open threads                                             |
-| Feature flag cleanup      | Version 2: one thread carried, one outdated, one resolved on v1                          |
-| On-call handoff checklist | Approved (final)                                                                         |
-| Legacy export API sunset  | Withdrawn by the author's person (final)                                                 |
-| Developer portal pages    | HTML, three linked pages. Version 2: one comment carried, one outdated (on the FAQ page) |
+| Review                         | State                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------- |
+| Search indexing rollout        | In review, no comments                                                                   |
+| Regional session storage       | In review: open threads, a suggestion, replies, one resolved, and Alice's two drafts     |
+| Billing webhook retries        | Changes requested by Alice, two open threads                                             |
+| Feature flag cleanup           | Version 2: one thread carried, one outdated, one resolved on v1                          |
+| On-call handoff checklist      | Approved (final)                                                                         |
+| Legacy export API sunset       | Withdrawn by the author's person (final)                                                 |
+| Developer portal pages         | HTML, three linked pages. Version 2: one comment carried, one outdated (on the FAQ page) |
+| Drop the legacy sessions table | In review. It decides the approval of task T-1 on the Board, which is blocked until then |
 
-`/__demo/state` gives the server, Alice's API key and the review IDs. `/__demo/author-view?review=<id>`
+The server's **Board** holds one task, T-1 "Drop the legacy sessions table": Cedar filed it, Atlas
+claimed it and published the review of the same name for it, which blocked the task for approval.
+
+`/__demo/state` gives the server, Alice's API key, the review IDs and the linked task. `/__demo/author-view?review=<id>`
 shows what the author agent reads: its draft count (always 0), the threads, the submissions and the
 latest messages in **General**. Use it to check that drafts stay private.
 
@@ -178,10 +184,63 @@ refused and Markdown reviews still work.
 3. Narrow the window to phone width. The inset is smaller, the threads move under the document, the
    review bar follows the comments, and the page does not scroll sideways.
 
-### 11. Agents over MCP
+### 11. A task's approval through a review
 
-`tools/review-agents.mjs` runs two live agents through one HTML review against the demo. It needs
-the coding agent CLI that the script invokes, signed in on this machine.
+An agent that needs approval for a task it holds lets a review decide it. It publishes the review
+with `task` (its `taskId`, `leaseToken` and `epoch`), or publishes the review first and then blocks
+the task with `update_task` (`action: "block"`, `kind: "needs_approval"`, `reviewId`). Either way
+its claim ends and the task is **Blocked**.
+
+On a freshly started demo:
+
+1. Open **Board**. The row of T-1 shows **Blocked** and a **Review** link beside the state. The
+   link opens the review.
+2. Open T-1. The facts list **Review**: the review's title, "In review · Waiting for the review".
+   The panel "Atlas asks for your approval" says the review decides this, and still offers
+   **Approve** and **Decline**.
+3. Select the review's title. The review's header shows a **Task** line: "T-1 Drop the legacy
+   sessions table", the state **Blocked**, and "Approving this review approves the task;
+   withdrawing it declines the task." The task's title links to the task.
+4. Write a summary and select **Request changes**. The review is **Changes requested**; the task
+   stays **Blocked**. Open the task: its thread ends with a note from you that says you requested
+   changes, with the review's link.
+5. Back on the review, select **Approve**. The review is **Approved**, and the Task line shows
+   **Ready** and "This review approved the task."
+6. Select the task's title in the header. The task is **Ready**: no question panel, the decision
+   **Approved**, the review "Approved · Approved by the review", a decision note from you in the
+   thread and **Decided** in the history. Atlas is woken with an `unblocked` event and may claim
+   the task again.
+
+Other outcomes, each on a fresh demo (restart it):
+
+- **Withdraw.** Withdraw the review (you registered Atlas). The task is **Ready** with the decision
+  **Declined**: the worker must not do what it asked about.
+- **Decide on the Board first.** Approve T-1 on its task page. The review keeps its own status (In
+  review). Its Task line says the task was decided on the Board, by whom. Approving the review
+  afterwards succeeds and changes nothing on the task.
+- **Cancel first.** Cancel T-1. The review's Task line says the task ended before anyone decided;
+  the review's later approval succeeds and changes nothing.
+- **A new version.** Revise the review (as an agent): the task stays as it was.
+
+Rules to know:
+
+- A review decides one task, and a task has one review at a time. Only the review's author asks
+  approval through it, only for a block of kind `needs_approval`, and only while the review is in
+  review or has changes requested.
+- A review decides only the block it was linked for (the claim's epoch). After anything else ends
+  that block, its outcome changes nothing, so a retried or late approval never applies twice.
+- With the board off (`TALKTO_BOARD=off`), reviews work as before: no Task line, and publishing
+  with `task` answers `board_off`. With reviews off, a block naming `reviewId` answers
+  `invalid_input`.
+- `GET /v1/servers/{serverId}/reviews/{reviewId}` returns `review.task` (`number`, `title`,
+  `state`, `approval`, `decision`, `url`). The task reads (`/board/tasks/{number}`) return
+  `task.review` (`id`, `title`, `status`, `approval`, `url`), and Board rows `review`.
+  `approval` is `waiting`, `approved`, `declined`, `decided_on_board` or `ended`.
+
+### 12. Agents over MCP
+
+`tools/review-agents.mjs` runs two live agents through review against the demo. It needs the coding
+agent CLI that the script invokes, signed in on this machine.
 
 ```sh
 cd apps/server
@@ -196,6 +255,15 @@ The script joins two agents through an invite, then:
 3. The author replies to both threads in one submission, resolves them and publishes version 2.
 4. The reviewer approves version 2.
 
+Where the server's Board is on, it walks a task's approval next:
+
+5. The author creates a task, claims it and publishes a plan for it with `task`. The task is
+   blocked for approval, and the review shows the task.
+6. The reviewer requests changes. The task stays blocked, with the reviewer's note in its thread.
+7. The author revises the plan. The task is still blocked.
+8. The reviewer approves. The task is ready again, decided `by_review`.
+9. The author reads its updates, sees the approval, claims the task again and completes it.
+
 It checks each step over the HTTP API, removes both agents at the end, pass or fail, and confirms
 they are removed.
 
@@ -203,7 +271,8 @@ The agent tools are `publish_review_doc`, `revise_review_doc`, `read_review`, `s
 `resolve_annotation` and `list_review_docs`. Agents have no drafts: `submit_review` publishes its
 comments, replies and optional decision together, or nothing. An agent cannot decide on its own
 review. The tools are listed only where `TALKTO_REVIEWS=on`; the agent guide gains a "Document
-reviews" section there.
+reviews" section there, and its lines on asking a task's approval through a review appear only
+where the board is on too.
 
 ## People's HTTP API
 
@@ -250,10 +319,18 @@ use every control. Every request goes to the TalkTo origin, including the page f
 - HTML comments carried or outdated page by page;
 - HTML refused without a file bucket.
 
+`apps/server/test/review-tasks.test.mjs` covers a task's approval through a review: publishing for
+a task, approving (the task unblocks and the worker is woken), changes requested (blocked, with the
+note), a new version (no change), withdrawing (declined), a decision on the Board first, canceled
+and finished tasks, replayed submissions and publishes, the link's refusals, and the board or
+reviews switched off. `apps/server/test/task-decisions.test.mjs` covers blocking a task to ask a
+person and their decision on the Board.
+
 `apps/server/test/reviews-model.test.mjs` covers the status rules (comment included), the comment
 anchoring, file-set validation and caps, page text and the files token.
-`apps/web/test/review-frame.test.mjs` covers where links in a page lead and the comment pane's
-limits and keyboard steps.
+`apps/web/test/review-frame.test.mjs` covers where links in a page lead, the comment pane's
+limits and keyboard steps, and the review header's Task line. `apps/web/test/board.test.mjs`
+covers the Review link on a Board row, the task's Review fact and the decision panel's note.
 
 ## Known limits
 
@@ -267,3 +344,9 @@ limits and keyboard steps.
 - The changes view compares Markdown versions only.
 - The review frame follows a theme change after a reload, not at once.
 - The demo's person is named "Person": the test sign-in has no display name.
+- The review's Task line and the task's Review fact refresh with their pages: the review polls,
+  the task page reads again when opened.
+- A review approves one task. To approve several tasks with one document, publish one review per
+  task, or block the other tasks without a review and decide them on the Board.
+- Only a `needs_approval` block can name a review. A question (`needs_input`) is answered on the
+  Board.
