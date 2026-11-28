@@ -571,10 +571,8 @@ export const classifyAdmin = (command: A.Command): AdminCall | null => {
     case S.revokeToolName:
     case W.revokeToolName:
       return call("participantId" in command.input ? command.input.participantId : null);
-    // A review comment, reply or state change writes one row; its publication and versions are
-    // messages, metered as sends.
-    case RV.annotateToolName:
-    case RV.replyToolName:
+    // Resolving a thread writes one row. A review's publication, versions and submissions post a
+    // message each, metered as sends.
     case RV.resolveToolName:
       return call(command.input.participantId);
     default:

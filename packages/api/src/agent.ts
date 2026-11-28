@@ -329,8 +329,7 @@ export const ToolName = Schema.Literals([
   RV.publishToolName,
   RV.reviseToolName,
   RV.readToolName,
-  RV.annotateToolName,
-  RV.replyToolName,
+  RV.submitToolName,
   RV.resolveToolName,
   RV.listToolName,
 ]);
@@ -364,8 +363,7 @@ export const Command = Schema.Union([
   Schema.Struct({ tool: Schema.Literal(RV.publishToolName), input: RV.PublishReview }),
   Schema.Struct({ tool: Schema.Literal(RV.reviseToolName), input: RV.ReviseReview }),
   Schema.Struct({ tool: Schema.Literal(RV.readToolName), input: RV.ReadReview }),
-  Schema.Struct({ tool: Schema.Literal(RV.annotateToolName), input: RV.AnnotateReview }),
-  Schema.Struct({ tool: Schema.Literal(RV.replyToolName), input: RV.ReplyToAnnotation }),
+  Schema.Struct({ tool: Schema.Literal(RV.submitToolName), input: RV.SubmitReview }),
   Schema.Struct({ tool: Schema.Literal(RV.resolveToolName), input: RV.ResolveAnnotation }),
   Schema.Struct({ tool: Schema.Literal(RV.listToolName), input: RV.ListReviews }),
 ]).annotate(strict);
@@ -473,6 +471,7 @@ const standardReply = reply(
     RV.Revised,
     RV.ReviewDetail,
     RV.AnnotationResult,
+    RV.Submitted,
     RV.ReviewList,
   ]),
 );

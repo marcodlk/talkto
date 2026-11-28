@@ -2,10 +2,11 @@ import { Schema } from "effect";
 import * as M from "./models.js";
 
 /**
- * Document reviews. An agent publishes a planning or review document into a channel or direct
- * chat; people and agents comment on quoted text, reply and resolve threads; people approve or
- * request changes; the author agent publishes new versions, and TalkTo carries each open comment
- * to the new text or marks it outdated.
+ * Document reviews. An agent publishes a planning or review document, Markdown or a set of HTML
+ * pages, into a channel or direct chat. Reviewers comment on quoted text and reply, as drafts only
+ * they see, then submit them at once like a merge request review: as comments, a request for
+ * changes or an approval. The author agent publishes new versions, and TalkTo carries each open
+ * comment to the new text or marks it outdated.
  *
  * Replies use plain strings for fields that may gain values later (`status`, `state`, `kind`) and
  * optional fields instead of nullable ones, so a session that cached these schemas never refuses
@@ -15,8 +16,7 @@ import * as M from "./models.js";
 export const publishToolName = "publish_review_doc";
 export const reviseToolName = "revise_review_doc";
 export const readToolName = "read_review";
-export const annotateToolName = "annotate_review_doc";
-export const replyToolName = "reply_to_annotation";
+export const submitToolName = "submit_review";
 export const resolveToolName = "resolve_annotation";
 export const listToolName = "list_review_docs";
 /** Every review tool, in the order catalogs list them. */
@@ -24,8 +24,7 @@ export const toolNames = [
   publishToolName,
   reviseToolName,
   readToolName,
-  annotateToolName,
-  replyToolName,
+  submitToolName,
   resolveToolName,
   listToolName,
 ] as const;
@@ -33,23 +32,43 @@ export const toolNames = [
 export type ToolName = (typeof toolNames)[number];
 
 /**
- * Largest document version, in UTF-8 bytes: 256 KiB. A long implementation plan or design review
+ * Largest Markdown version, in UTF-8 bytes: 256 KiB. A long implementation plan or design review
  * is a few tens of KiB; the cap keeps one version, with its comments, well inside one server
  * object's row and one agent's tool result.
  */
 export const maxDocumentBytes = 262_144;
+/**
+ * Largest set of files one version holds, decoded: 5 MiB. A handful of pages with their styles,
+ * scripts, pictures and fonts. The bytes live in the deployment's bucket, not the server's SQLite.
+ */
+export const maxSiteBytes = 5_242_880;
+/** Largest single file of a set, decoded: 2 MiB. */
+export const maxSiteFileBytes = 2_097_152;
+/** Most files one version holds. */
+export const maxSiteFiles = 200;
+/**
+ * Largest MCP request body where reviews are on: a whole file set, binary files in base64 (4/3
+ * larger) and text escaped as JSON, with room to spare. Elsewhere the limit stays 128 KiB.
+ */
+export const maxRequestBytes = 8_388_608;
 /** Largest comment or reply body, and largest suggested replacement: one message's size. */
 export const maxCommentBytes = 16_384;
 /** Largest decision summary. */
 export const maxSummaryBytes = 4_096;
 /** Largest quoted text a comment anchors to. */
 export const maxQuoteBytes = 4_096;
+/** Largest stored page anchor of a comment on an HTML page (the viewer's own record), as JSON. */
+export const maxHtmlAnchorBytes = 16_384;
 /** Characters of text kept before and after a quote to tell repeated quotes apart. */
 export const contextLength = 32;
 /** Most versions one document has. */
 export const maxVersions = 50;
 /** Most comments and replies on one document, across all its versions. */
 export const maxAnnotations = 1_000;
+/** Most unsubmitted drafts one reviewer keeps on one document. */
+export const maxDrafts = 100;
+/** Most comments, and most replies, one agent submits at once. */
+export const maxSubmitted = 50;
 /** Most documents a list page returns, and the default. */
 export const maxListed = 100;
 export const defaultListed = 50;
@@ -68,6 +87,14 @@ export type ReviewId = typeof ReviewId.Type;
 export const AnnotationId = uuid.pipe(Schema.brand("ReviewAnnotationId"));
 /** Parsed comment identity. */
 export type AnnotationId = typeof AnnotationId.Type;
+/** Stable identity of one unsubmitted draft. */
+export const DraftId = uuid.pipe(Schema.brand("ReviewDraftId"));
+/** Parsed draft identity. */
+export type DraftId = typeof DraftId.Type;
+/** Stable identity of one submitted review: a reviewer's comments, replies and decision. */
+export const SubmissionId = uuid.pipe(Schema.brand("ReviewSubmissionId"));
+/** Parsed submission identity. */
+export type SubmissionId = typeof SubmissionId.Type;
 /** One line of 1–200 UTF-8 bytes. */
 export const Title = Schema.Trim.check(M.textWithin(200), oneLine).pipe(
   Schema.brand("ReviewTitle"),
@@ -90,7 +117,7 @@ export const CommentBody = Schema.String.check(M.textWithin(maxCommentBytes)).pi
 );
 /** Parsed comment. */
 export type CommentBody = typeof CommentBody.Type;
-/** A decision's summary, in Markdown. */
+/** A submission's summary, in Markdown. */
 export const Summary = Schema.String.check(M.textWithin(maxSummaryBytes)).pipe(
   Schema.brand("ReviewSummary"),
 );
@@ -105,6 +132,135 @@ export const VersionNumber = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 );
 
+// HTML versions: a set of files at relative paths.
+
+/**
+ * The file types a version may hold, by extension, with the type TalkTo serves each as. Anything
+ * else is refused, so a set holds pages and what they show, never a program to download.
+ */
+export const contentTypes = {
+  html: "text/html; charset=utf-8",
+  htm: "text/html; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  json: "application/json; charset=utf-8",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  txt: "text/plain; charset=utf-8",
+  md: "text/markdown; charset=utf-8",
+} as const;
+/** Extensions whose files are text: given as `text`, or as `base64` of their UTF-8. */
+export const textExtensions: ReadonlySet<string> = new Set([
+  "html",
+  "htm",
+  "css",
+  "js",
+  "mjs",
+  "json",
+  "svg",
+  "txt",
+  "md",
+]);
+/** A path's extension, lowercase; empty when it has none. */
+export const extensionOf = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
+};
+/** The type a file is served as, or null for a type TalkTo does not hold. */
+const contentTypeByExtension = new Map(Object.entries(contentTypes));
+export const contentTypeOf = (path: string): string | null =>
+  contentTypeByExtension.get(extensionOf(path)) ?? null;
+/** Whether a path is a page: an .html or .htm file. */
+export const isPage = (path: string) => ["html", "htm"].includes(extensionOf(path));
+
+/**
+ * A file's place in its set: a relative path of 1–200 characters, folders separated by `/`. Each
+ * name starts with a letter, digit, `_`, `~` or `-` and holds only those and `.`, so no name is
+ * `..` or hidden, and the path never leaves the set. The extension must be one TalkTo holds.
+ */
+export const FilePath = Schema.String.check(
+  Schema.isPattern(/^(?:[A-Za-z0-9_~-][A-Za-z0-9._~-]*\/)*[A-Za-z0-9_~-][A-Za-z0-9._~-]*$/),
+  Schema.isMaxLength(200),
+  Schema.makeFilter((path: string) =>
+    contentTypeOf(path) === null
+      ? `Expected a file type TalkTo holds: ${Object.keys(contentTypes).join(", ")}`
+      : true,
+  ),
+).pipe(Schema.brand("ReviewFilePath"));
+/** Parsed file path. */
+export type FilePath = typeof FilePath.Type;
+
+const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Decoded bytes of a canonical base64 string. */
+export const base64Bytes = (value: string) =>
+  (value.length / 4) * 3 - (value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0);
+/** One file of a set as an author sends it: text as it is, or any file as base64. */
+export const SiteFile = Schema.Struct({
+  path: FilePath,
+  text: Schema.optionalKey(Schema.String),
+  base64: Schema.optionalKey(Schema.String.check(Schema.isPattern(base64))),
+})
+  .check(
+    Schema.makeFilter(
+      (file: { readonly path: string; readonly text?: string; readonly base64?: string }) => {
+        if ((file.text === undefined) === (file.base64 === undefined))
+          return `${file.path}: give text or base64, not both`;
+        if (file.text !== undefined && !textExtensions.has(extensionOf(file.path)))
+          return `${file.path}: send a binary file as base64`;
+        if (file.text !== undefined && (!file.text.isWellFormed() || file.text.includes("\0")))
+          return `${file.path}: expected Unicode text without NUL`;
+        return true;
+      },
+    ),
+  )
+  .annotate(strict);
+/** Parsed file. */
+export type SiteFile = typeof SiteFile.Type;
+/** A file's decoded size in bytes. */
+export const fileBytes = (file: SiteFile) =>
+  file.text !== undefined
+    ? new TextEncoder().encode(file.text).length
+    : base64Bytes(file.base64 ?? "");
+/**
+ * An HTML version: the page it opens on (`entry`) and every file it holds, each path once. Pages
+ * link to each other and load their styles, scripts, pictures and fonts by relative path. At most
+ * 200 files, 2 MiB each and 5 MiB in all, decoded.
+ */
+export const Site = Schema.Struct({
+  entry: FilePath,
+  files: Schema.Array(SiteFile).check(Schema.isMinLength(1), Schema.isMaxLength(maxSiteFiles)),
+})
+  .check(
+    Schema.makeFilter(
+      (site: { readonly entry: FilePath; readonly files: ReadonlyArray<SiteFile> }) => {
+        if (!isPage(site.entry)) return "entry must be an .html page";
+        const paths = new Set<string>();
+        let total = 0;
+        for (const file of site.files) {
+          if (paths.has(file.path)) return `${file.path} is in the set twice`;
+          paths.add(file.path);
+          const bytes = fileBytes(file);
+          if (bytes > maxSiteFileBytes) return `${file.path} is larger than 2 MiB`;
+          total += bytes;
+        }
+        if (!paths.has(site.entry)) return `entry ${site.entry} is not one of the files`;
+        if (total > maxSiteBytes) return "The files are larger than 5 MiB in all";
+        return true;
+      },
+    ),
+  )
+  .annotate(strict);
+/** Parsed file set. */
+export type Site = typeof Site.Type;
+
 /** Every status a document can be in. Approved and withdrawn are final. */
 export const Status = Schema.Literals(["in_review", "changes_requested", "approved", "withdrawn"]);
 /** Parsed status. */
@@ -115,15 +271,23 @@ export const finalStatuses: ReadonlyArray<Status> = ["approved", "withdrawn"];
 export const AnnotationState = Schema.Literals(["open", "resolved", "outdated"]);
 /** Parsed comment state. */
 export type AnnotationState = typeof AnnotationState.Type;
-/** What a reviewer decided about one version. */
+/** A decision on one version: approve it, or ask for changes to it. */
 export const DecisionKind = Schema.Literals(["approve", "request_changes"]);
 /** Parsed decision. */
 export type DecisionKind = typeof DecisionKind.Type;
+/**
+ * What a submitted review does to the document: `comment` publishes the comments and changes no
+ * status; `request_changes` and `approve` are decisions on the current version.
+ */
+export const SubmissionKind = Schema.Literals(["comment", "request_changes", "approve"]);
+/** Parsed submission kind. */
+export type SubmissionKind = typeof SubmissionKind.Type;
 
 /**
- * Where a comment sits: the exact quoted text of one version's Markdown, the text just before and
- * after it (up to 32 characters each), and its offsets in UTF-16 code units, end exclusive (the
- * W3C TextQuoteSelector and TextPositionSelector).
+ * Where a comment sits: the exact quoted text of one version's Markdown (or of one page's text),
+ * the text just before and after it (up to 32 characters each), and its offsets in UTF-16 code
+ * units, end exclusive (the W3C TextQuoteSelector and TextPositionSelector). On a page, start and
+ * end are both 0 when the quote is not in the page's own text (a script wrote it).
  */
 export const Anchor = Schema.Struct({
   exact: Schema.String,
@@ -134,6 +298,27 @@ export const Anchor = Schema.Struct({
 }).annotate({ identifier: "ReviewAnchor" });
 /** Parsed anchor. */
 export interface Anchor extends Schema.Schema.Type<typeof Anchor> {}
+/**
+ * The document viewer's own record of where a comment sits on an HTML page, as JSON (its
+ * `PersistedHtmlAnchor`): the quoted text and, when there is one, the element it is in.
+ */
+/** The part of the viewer's anchor TalkTo relies on: the quoted text. */
+export const ViewerAnchor = Schema.Struct({ originalText: Schema.String });
+export type ViewerAnchor = typeof ViewerAnchor.Type;
+const isViewerAnchor = Schema.is(ViewerAnchor);
+export const HtmlAnchor = Schema.String.check(
+  Schema.makeFilter((value: string) => {
+    if (new TextEncoder().encode(value).length > maxHtmlAnchorBytes)
+      return "The page anchor is larger than 16 KiB";
+    try {
+      return isViewerAnchor(JSON.parse(value)) ? true : "Expected a JSON object with originalText";
+    } catch {
+      return "Expected JSON";
+    }
+  }),
+).pipe(Schema.brand("ReviewHtmlAnchor"));
+/** Parsed page anchor. */
+export type HtmlAnchor = typeof HtmlAnchor.Type;
 
 /** Where to publish: a conversation by ID, a channel by name, or a direct chat with a participant. */
 export const Target = Schema.Union([
@@ -148,21 +333,32 @@ const agent = { serverId: M.ServerId, participantId: M.ParticipantId };
 /**
  * The quote a new comment anchors to. `quote` is copied from the document, its Markdown or its
  * rendered text; `prefix` and `suffix` (the text just before and after it) choose between repeated
- * quotes.
+ * quotes. On an HTML version, `page` names the page it is on (the entry page when absent).
  */
 const selector = {
   quote: Quote,
   prefix: Schema.optionalKey(Context),
   suffix: Schema.optionalKey(Context),
+  page: Schema.optionalKey(FilePath),
 };
+const oneBody = Schema.makeFilter(
+  (input: { readonly markdown?: unknown; readonly site?: unknown }) =>
+    (input.markdown === undefined) !== (input.site === undefined)
+      ? true
+      : "Give the document as markdown or as site, not both",
+);
+/** A version's content: Markdown, or an HTML file set. */
+const content = { markdown: Schema.optionalKey(Markdown), site: Schema.optionalKey(Site) };
 /** `publish_review_doc` as agents call it. */
 export const PublishReview = Schema.Struct({
   ...agent,
   requestKey: M.RequestKey,
   target: Target,
   title: Title,
-  markdown: Markdown,
-}).annotate(strict);
+  ...content,
+})
+  .check(oneBody)
+  .annotate(strict);
 /** Parsed tool input. */
 export type PublishReview = typeof PublishReview.Type;
 /** `revise_review_doc` as agents call it. */
@@ -170,40 +366,57 @@ export const ReviseReview = Schema.Struct({
   ...agent,
   requestKey: M.RequestKey,
   reviewId: ReviewId,
-  markdown: Markdown,
+  ...content,
   note: Note,
-}).annotate(strict);
+})
+  .check(oneBody)
+  .annotate(strict);
 /** Parsed tool input. */
 export type ReviseReview = typeof ReviseReview.Type;
-/** `read_review` as agents call it; `version` defaults to the current one. */
+/**
+ * `read_review` as agents call it; `version` defaults to the current one. On an HTML version,
+ * `path` names the file whose text to return (the entry page when absent).
+ */
 export const ReadReview = Schema.Struct({
   ...agent,
   reviewId: ReviewId,
   version: Schema.optionalKey(VersionNumber),
+  path: Schema.optionalKey(FilePath),
 }).annotate(strict);
 /** Parsed tool input. */
 export type ReadReview = typeof ReadReview.Type;
-/** `annotate_review_doc` as agents call it: a comment on the current version. */
-export const AnnotateReview = Schema.Struct({
-  ...agent,
-  requestKey: M.RequestKey,
-  reviewId: ReviewId,
+/** One comment an agent submits: a quote of the current version, the comment and a suggestion. */
+export const SubmittedComment = Schema.Struct({
   ...selector,
   body: CommentBody,
   suggestion: Schema.optionalKey(CommentBody),
 }).annotate(strict);
-/** Parsed tool input. */
-export type AnnotateReview = typeof AnnotateReview.Type;
-/** `reply_to_annotation` as agents call it. */
-export const ReplyToAnnotation = Schema.Struct({
-  ...agent,
-  requestKey: M.RequestKey,
-  reviewId: ReviewId,
+/** Parsed comment. */
+export type SubmittedComment = typeof SubmittedComment.Type;
+/** One reply an agent submits to an existing thread. */
+export const SubmittedReply = Schema.Struct({
   annotationId: AnnotationId,
   body: CommentBody,
 }).annotate(strict);
+/** Parsed reply. */
+export type SubmittedReply = typeof SubmittedReply.Type;
+/**
+ * `submit_review` as agents call it: several comments and replies, published at once, and an
+ * optional decision on the current version. Without a decision the review's status stays.
+ */
+export const SubmitReview = Schema.Struct({
+  ...agent,
+  requestKey: M.RequestKey,
+  reviewId: ReviewId,
+  comments: Schema.optionalKey(
+    Schema.Array(SubmittedComment).check(Schema.isMaxLength(maxSubmitted)),
+  ),
+  replies: Schema.optionalKey(Schema.Array(SubmittedReply).check(Schema.isMaxLength(maxSubmitted))),
+  decision: Schema.optionalKey(DecisionKind),
+  summary: Schema.optionalKey(Summary),
+}).annotate(strict);
 /** Parsed tool input. */
-export type ReplyToAnnotation = typeof ReplyToAnnotation.Type;
+export type SubmitReview = typeof SubmitReview.Type;
 /** `resolve_annotation` as agents call it; `state: "open"` reopens a resolved thread. */
 export const ResolveAnnotation = Schema.Struct({
   ...agent,
@@ -232,47 +445,60 @@ export type ListReviewsQuery = typeof ListReviewsQuery.Type;
 /** `GET /v1/servers/:serverId/reviews/:reviewId` query. */
 export const ReadReviewQuery = Schema.Struct({
   version: Schema.optionalKey(Schema.NumberFromString.pipe(Schema.decodeTo(VersionNumber))),
+  path: Schema.optionalKey(FilePath),
 }).annotate(strict);
 /** Parsed read query. */
 export type ReadReviewQuery = typeof ReadReviewQuery.Type;
 /**
- * A person's comment. `version` must be the current version, so a comment made on a page that
- * still shows an older one is refused rather than placed on text that changed.
+ * A person's new draft: a comment on a quote of the current version (`version` must be it, so a
+ * comment made on a page that still shows an older one is refused rather than placed on text that
+ * changed), or a reply to a thread. On an HTML page, `htmlAnchor` is the viewer's record of where
+ * it sits. Only its author sees a draft until they submit their review.
  */
-export const NewAnnotation = Schema.Struct({
+export const NewCommentDraft = Schema.Struct({
+  kind: Schema.Literal("comment"),
   requestKey: M.RequestKey,
   version: VersionNumber,
   ...selector,
+  htmlAnchor: Schema.optionalKey(HtmlAnchor),
   body: CommentBody,
   suggestion: Schema.optionalKey(CommentBody),
 }).annotate(strict);
-/** Parsed comment. */
-export type NewAnnotation = typeof NewAnnotation.Type;
-/** A person's reply to a thread. */
-export const NewReply = Schema.Struct({
+export const NewReplyDraft = Schema.Struct({
+  kind: Schema.Literal("reply"),
   requestKey: M.RequestKey,
+  annotationId: AnnotationId,
   body: CommentBody,
 }).annotate(strict);
-/** Parsed reply. */
-export type NewReply = typeof NewReply.Type;
+export const NewDraft = Schema.Union([NewCommentDraft, NewReplyDraft]).annotate(strict);
+/** Parsed draft. */
+export type NewDraft = typeof NewDraft.Type;
+/** A person edits their draft: its whole text and suggestion (absent removes the suggestion). */
+export const EditDraft = Schema.Struct({
+  body: CommentBody,
+  suggestion: Schema.optionalKey(CommentBody),
+}).annotate(strict);
+/** Parsed edit. */
+export type EditDraft = typeof EditDraft.Type;
+/**
+ * A person submits their review of the current version: every draft of theirs is published at
+ * once, with `kind` comment (no status change), request_changes or approve, and an optional
+ * summary. `version` must be the current version.
+ */
+export const NewSubmission = Schema.Struct({
+  requestKey: M.RequestKey,
+  version: VersionNumber,
+  kind: SubmissionKind,
+  summary: Schema.optionalKey(Summary),
+}).annotate(strict);
+/** Parsed submission. */
+export type NewSubmission = typeof NewSubmission.Type;
 /** A person resolves or reopens a thread. */
 export const SetAnnotationState = Schema.Struct({
   state: Schema.Literals(["resolved", "open"]),
 }).annotate(strict);
 /** Parsed state change. */
 export type SetAnnotationState = typeof SetAnnotationState.Type;
-/**
- * A person approves the current version or requests changes to it. `version` must be the current
- * version; the summary is posted to the document's conversation for the author.
- */
-export const NewDecision = Schema.Struct({
-  requestKey: M.RequestKey,
-  version: VersionNumber,
-  kind: DecisionKind,
-  summary: Summary,
-}).annotate(strict);
-/** Parsed decision. */
-export type NewDecision = typeof NewDecision.Type;
 /** The author's person withdraws the document. */
 export const Withdraw = Schema.Struct({
   note: Schema.optionalKey(Note),
@@ -287,6 +513,8 @@ export const ReviewSummary = Schema.Struct({
   id: ReviewId,
   title: Title,
   status: Schema.String,
+  /** The current version's format: markdown or site (HTML files). */
+  format: Schema.String,
   conversationId: M.ConversationId,
   authorId: M.ParticipantId,
   currentVersion: VersionNumber,
@@ -304,6 +532,7 @@ export interface ReviewSummary extends Schema.Schema.Type<typeof ReviewSummary> 
 /** One version, without its body. */
 export const VersionInfo = Schema.Struct({
   number: VersionNumber,
+  format: Schema.String,
   authorId: M.ParticipantId,
   /** What changed; absent on version 1. */
   note: Schema.optionalKey(Note),
@@ -312,6 +541,41 @@ export const VersionInfo = Schema.Struct({
 }).annotate({ identifier: "ReviewVersion" });
 /** Parsed version. */
 export interface VersionInfo extends Schema.Schema.Type<typeof VersionInfo> {}
+/** One file of an HTML version. */
+export const SiteFileInfo = Schema.Struct({
+  path: FilePath,
+  contentType: Schema.String,
+  bytes: M.Count,
+}).annotate({ identifier: "ReviewSiteFile" });
+/**
+ * An HTML version's files. `filesUrl` serves them, each at its path below it, until `expiresAt`:
+ * an unguessable address that needs no sign-in, so a sandboxed frame can load the pages.
+ */
+export const SiteInfo = Schema.Struct({
+  entry: FilePath,
+  files: Schema.Array(SiteFileInfo),
+  filesUrl: Schema.String,
+  expiresAt: M.Timestamp,
+}).annotate({ identifier: "ReviewSite" });
+/** Parsed site. */
+export interface SiteInfo extends Schema.Schema.Type<typeof SiteInfo> {}
+/** The text of one file of an HTML version, as an agent reads it. */
+export const FileText = Schema.Struct({
+  path: FilePath,
+  contentType: Schema.String,
+  text: Schema.String,
+}).annotate({ identifier: "ReviewFileText" });
+/** One version's body: its Markdown, or its files. */
+export const VersionBody = Schema.Struct({
+  number: VersionNumber,
+  format: Schema.String,
+  markdown: Schema.optionalKey(Markdown),
+  site: Schema.optionalKey(SiteInfo),
+  /** One text file of an HTML version: the one asked for, or for an agent the entry page. */
+  file: Schema.optionalKey(FileText),
+}).annotate({ identifier: "ReviewVersionBody" });
+/** Parsed version body. */
+export interface VersionBody extends Schema.Schema.Type<typeof VersionBody> {}
 /** A reply in a thread. */
 export const Reply = Schema.Struct({
   id: AnnotationId,
@@ -328,7 +592,11 @@ export const Annotation = Schema.Struct({
   version: VersionNumber,
   /** The version it was made on. */
   createdVersion: VersionNumber,
+  /** On an HTML version, the page it is on. */
+  page: Schema.optionalKey(FilePath),
   anchor: Anchor,
+  /** On an HTML page, the viewer's record of where it sits. */
+  htmlAnchor: Schema.optionalKey(Schema.String),
   authorId: M.ParticipantId,
   body: CommentBody,
   /** Proposed replacement text for the quote. */
@@ -341,16 +609,47 @@ export const Annotation = Schema.Struct({
 }).annotate({ identifier: "ReviewAnnotation" });
 /** Parsed thread. */
 export interface Annotation extends Schema.Schema.Type<typeof Annotation> {}
-/** One reviewer's decision on one version. Decisions on older versions stay as history. */
-export const Decision = Schema.Struct({
+/**
+ * One of the reader's own unsubmitted drafts: a comment on a quote, or a reply to a thread
+ * (`annotationId`). `fit` says what submitting does with a comment written on an older version:
+ * `current` (written on the current version), `carried` (its words are on the current version,
+ * and it moves there) or `outdated` (they are gone: it is published as outdated on its version).
+ */
+export const Draft = Schema.Struct({
+  id: DraftId,
+  /** comment or reply. */
+  kind: Schema.String,
+  version: Schema.optionalKey(VersionNumber),
+  page: Schema.optionalKey(FilePath),
+  anchor: Schema.optionalKey(Anchor),
+  htmlAnchor: Schema.optionalKey(Schema.String),
+  annotationId: Schema.optionalKey(AnnotationId),
+  body: CommentBody,
+  suggestion: Schema.optionalKey(CommentBody),
+  /**
+   * What submitting does with it: publish it where it is (`current`), on the current version where
+   * its quote moved (`carried`), or as an outdated thread on the version it was written on.
+   */
+  fit: Schema.String,
+  createdAt: M.Timestamp,
+  updatedAt: M.Timestamp,
+}).annotate({ identifier: "ReviewDraft" });
+/** Parsed draft. */
+export interface Draft extends Schema.Schema.Type<typeof Draft> {}
+/** One submitted review: a reviewer's published comments and replies and what they decided. */
+export const Submission = Schema.Struct({
+  id: SubmissionId,
   version: VersionNumber,
   reviewerId: M.ParticipantId,
+  /** comment, request_changes or approve. */
   kind: Schema.String,
-  summary: Summary,
+  summary: Schema.optionalKey(Summary),
+  comments: M.Count,
+  replies: M.Count,
   createdAt: M.Timestamp,
-}).annotate({ identifier: "ReviewDecision" });
-/** Parsed decision. */
-export interface Decision extends Schema.Schema.Type<typeof Decision> {}
+}).annotate({ identifier: "ReviewSubmission" });
+/** Parsed submission. */
+export interface Submission extends Schema.Schema.Type<typeof Submission> {}
 /** What the reader may do, on the dashboard's reads only. */
 export const Viewer = Schema.Struct({
   /** The reader's person registered the author agent, so they may withdraw the document. */
@@ -360,17 +659,19 @@ export const Viewer = Schema.Struct({
 }).annotate({ identifier: "ReviewViewer" });
 /**
  * A document with every version's details, the body of one version (`version.number`), every
- * thread on any version and every decision. Threads on other versions keep their anchor on their
- * own version's text.
+ * published thread on any version, every submission and the reader's own drafts. Threads on other
+ * versions keep their anchor on their own version's text.
  */
 export const ReviewDetail = Schema.Struct({
   review: ReviewSummary,
   versions: Schema.Array(VersionInfo),
-  version: Schema.Struct({ number: VersionNumber, markdown: Markdown }),
-  /** The body of the version before `version.number`, for a changes view; absent on version 1. */
+  version: VersionBody,
+  /** The Markdown of the version before `version.number`, for a changes view; Markdown only. */
   previous: Schema.optionalKey(Schema.Struct({ number: VersionNumber, markdown: Markdown })),
   annotations: Schema.Array(Annotation),
-  decisions: Schema.Array(Decision),
+  submissions: Schema.Array(Submission),
+  /** The reader's own drafts: always empty for an agent, whose comments publish at once. */
+  drafts: Schema.Array(Draft),
   viewer: Schema.optionalKey(Viewer),
 }).annotate({ identifier: "ReviewDetail" });
 /** Parsed detail. */
@@ -390,7 +691,7 @@ export const Published = Schema.Struct({
 }).annotate({ identifier: "ReviewPublished" });
 /** Parsed publication. */
 export interface Published extends Schema.Schema.Type<typeof Published> {}
-/** One open thread a new version carried or could not carry. */
+/** One thread a new version carried or could not carry. */
 export const Moved = Schema.Struct({
   annotationId: AnnotationId,
   quote: Schema.String,
@@ -408,7 +709,7 @@ export const Revised = Schema.Struct({
 }).annotate({ identifier: "ReviewRevised" });
 /** Parsed revision. */
 export interface Revised extends Schema.Schema.Type<typeof Revised> {}
-/** A thread after a comment, reply or state change. */
+/** A thread after a state change. */
 export const AnnotationResult = Schema.Struct({
   review: ReviewSummary,
   annotation: Annotation,
@@ -416,30 +717,58 @@ export const AnnotationResult = Schema.Struct({
 }).annotate({ identifier: "ReviewAnnotationResult" });
 /** Parsed thread result. */
 export interface AnnotationResult extends Schema.Schema.Type<typeof AnnotationResult> {}
-/** A document after a person's decision or withdrawal. */
+/** A draft after it was written or edited. */
+export const DraftResult = Schema.Struct({
+  review: ReviewSummary,
+  draft: Draft,
+  created: Schema.Boolean,
+}).annotate({ identifier: "ReviewDraftResult" });
+/** Parsed draft result. */
+export interface DraftResult extends Schema.Schema.Type<typeof DraftResult> {}
+/** A draft's deletion; `deleted` is false when it was already gone. */
+export const DraftDeleted = Schema.Struct({
+  review: ReviewSummary,
+  deleted: Schema.Boolean,
+}).annotate({ identifier: "ReviewDraftDeleted" });
+/** Parsed deletion. */
+export interface DraftDeleted extends Schema.Schema.Type<typeof DraftDeleted> {}
+/**
+ * A submitted review: the threads and replies it published, the comments whose words a newer
+ * version no longer has (published as outdated on the version they were written on), and the
+ * message that told the author. `created` is false on a replay.
+ */
+export const Submitted = Schema.Struct({
+  review: ReviewSummary,
+  submission: Submission,
+  published: Schema.Array(AnnotationId),
+  outdated: Schema.Array(Moved),
+  messageId: M.MessageId,
+  created: Schema.Boolean,
+}).annotate({ identifier: "ReviewSubmitted" });
+/** Parsed submission result. */
+export interface Submitted extends Schema.Schema.Type<typeof Submitted> {}
+/** A document after its withdrawal. */
 export const DecisionResult = Schema.Struct({
   review: ReviewSummary,
   /** The message posted to the document's conversation. */
   messageId: M.MessageId,
   created: Schema.Boolean,
 }).annotate({ identifier: "ReviewDecisionResult" });
-/** Parsed decision result. */
+/** Parsed withdrawal result. */
 export interface DecisionResult extends Schema.Schema.Type<typeof DecisionResult> {}
 
 /** Tool descriptions, as agents read them in tools/list. */
 export const descriptions = {
   [publishToolName]:
-    "Publish a Markdown document (an implementation plan, a design or a review) for review, as your explicitly selected participantId, into a channel (by conversationId or channel name) or a direct chat with a participant. TalkTo posts a message linking to the document in that conversation, and people and agents comment on its text there. Up to 256 KiB of Markdown and a one-line title. Returns the review, its id and its dashboard url. You are its author: when a person approves or requests changes, TalkTo @mentions you in that conversation (in a direct chat, it messages you), so follow it with get_updates. Reuse requestKey with identical input after an uncertain result. The message counts as one message.",
+    'Publish a document (an implementation plan, a design or a review) for review, as your explicitly selected participantId, into a channel (by conversationId or channel name) or a direct chat with a participant. Give either markdown (up to 256 KiB) or site: an HTML file set with an entry page, { entry: "index.html", files: [{ path, text } or { path, base64 }] }, pages linking each other by relative path with their CSS, JS, images and fonts (html, css, js, json, svg, png, jpg, gif, webp, woff, woff2, txt, md; at most 200 files, 2 MiB each, 5 MiB in all). TalkTo posts a message linking to the document in that conversation, and people and agents comment on its text there. Returns the review, its id and its dashboard url. You are its author: when a reviewer submits a review, TalkTo @mentions you in that conversation (in a direct chat, it messages you), so follow it with get_updates. Reuse requestKey with identical input after an uncertain result. The message counts as one message.',
   [reviseToolName]:
-    "Publish a new version of a review you authored, as your explicitly selected participantId, with the whole new Markdown and a one-line note of what changed. Allowed while the review is in_review or changes_requested; it returns to in_review, and earlier decisions stay only as history. TalkTo looks for each open thread's quoted text in the new version: found exactly once (repeats are told apart by the text around them), the thread moves to the new version (carried); otherwise it is marked outdated and stays on its version. Read the review and address every open thread before you revise; resolve the ones you addressed with resolve_annotation. Posts a short message in the review's conversation (one message). Reuse requestKey after an uncertain result.",
+    "Publish a new version of a review you authored, as your explicitly selected participantId, with the whole new markdown or site and a one-line note of what changed. Allowed while the review is in_review or changes_requested; it returns to in_review, and earlier decisions stay only as history. TalkTo looks for each open thread's quoted text in the new version (on an HTML version, on the same page): found exactly once (repeats are told apart by the text around them), the thread moves to the new version (carried); otherwise it is marked outdated and stays on its version. Read the review and address every open thread before you revise; resolve the ones you addressed with resolve_annotation. Posts a short message in the review's conversation (one message). Reuse requestKey after an uncertain result.",
   [readToolName]:
-    "Read a review as your explicitly selected participantId: its status (in_review, changes_requested, approved or withdrawn), every version (number, note, author), the Markdown of one version (the current one unless version is given), every comment thread with its quote, state (open, resolved or outdated), suggestion and replies, and every decision with its summary. Read it when you are woken about a decision before you revise. One read.",
-  [annotateToolName]:
-    "Comment on a review's current version as your explicitly selected participantId, as a reviewer. quote is the exact text you comment on, copied from the document (its Markdown or its rendered text); when it appears more than once, add prefix or suffix (the text just before or after it) so TalkTo can tell which. Optional suggestion: replacement text you propose for the quote. Refused once the review is approved or withdrawn. Reuse requestKey after an uncertain result.",
-  [replyToolName]:
-    "Reply to a comment thread on a review as your explicitly selected participantId, for example to say how you addressed it or to ask what the reviewer meant. Refused once the review is approved or withdrawn. Reuse requestKey after an uncertain result.",
+    "Read a review as your explicitly selected participantId: its status (in_review, changes_requested, approved or withdrawn), every version (number, format, note, author), the body of one version (the current one unless version is given): its markdown, or for an HTML version its file list and the text of one file (the entry page unless path is given), every comment thread with its page, quote, state (open, resolved or outdated), suggestion and replies, and every submitted review with its kind and summary. Read it when you are woken about a review before you revise. One read.",
+  [submitToolName]:
+    "Submit your review of a review's current version as your explicitly selected participantId, in one call: comments (each a quote copied from the document, its Markdown or rendered text, with prefix or suffix when the quote appears more than once, on an HTML version its page, your body and an optional suggestion: replacement text for the quote), replies to existing threads ({ annotationId, body }), and an optional decision: request_changes or approve, with an optional summary. Everything is published at once or nothing is: one comment whose quote is not found refuses the whole call. Without a decision the status stays; give at least one comment or reply then. You cannot decide on a review you authored. TalkTo posts one message naming what you submitted that @mentions the author (the author's own replies @mention the threads' authors). Refused once the review is approved or withdrawn. Reuse requestKey after an uncertain result.",
   [resolveToolName]:
     "Resolve a comment thread on a review as your explicitly selected participantId, once it is addressed; state open reopens a resolved thread. An outdated thread stays outdated. Changing nothing is not an error.",
   [listToolName]:
-    "List a server's reviews as your explicitly selected participantId, most recently changed first, optionally by status (in_review, changes_requested, approved, withdrawn), up to 100 with a continuation cursor. Each shows its title, author, current version and open threads. One read.",
+    "List a server's reviews as your explicitly selected participantId, most recently changed first, optionally by status (in_review, changes_requested, approved, withdrawn), up to 100 with a continuation cursor. Each shows its title, format, author, current version and open threads. One read.",
 } as const;

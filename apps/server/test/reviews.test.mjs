@@ -6,8 +6,8 @@ import { rpc } from "./mcp-wire.mjs";
 
 /*
   Document reviews (packages/api/src/reviews.ts). Every test runs on the real Worker, D1 and server
-  object: agents publish, comment and revise over MCP; people read, comment and decide through the
-  website's routes or an API key.
+  object: agents publish, revise and submit reviews over MCP; people read, keep drafts and submit
+  their reviews through the website's routes or an API key.
 */
 
 const plan = `# Move session storage to the regional cluster
@@ -61,6 +61,7 @@ const setup = async (t, options = {}) => {
   const author = first.item.id;
   const critic = (await register("Critic")).item.id;
   const alice = await website(x);
+  const reviewPath = (id) => `${root}/people/me/reviews/${id}`;
   const publish = (args = {}, error = false) =>
     call(
       "publish_review_doc",
@@ -87,6 +88,7 @@ const setup = async (t, options = {}) => {
     general: first.generalConversationId,
     alice,
     publish,
+    reviewPath,
   };
 };
 const messages = async (s, conversationId) =>
@@ -124,8 +126,7 @@ test("on: the tools are listed and the guide teaches the workflow", async (t) =>
     "publish_review_doc",
     "revise_review_doc",
     "read_review",
-    "annotate_review_doc",
-    "reply_to_annotation",
+    "submit_review",
     "resolve_annotation",
     "list_review_docs",
   ])
@@ -135,206 +136,321 @@ test("on: the tools are listed and the guide teaches the workflow", async (t) =>
   assert.ok(!guide.includes("<!-- reviews -->"), "markers never reach an agent");
 });
 
-test("publish, comment, request changes, revise and approve", async (t) => {
-  const s = await setup(t);
-  const published = await s.publish();
-  const review = published.data.review;
-  assert.equal(published.data.created, true);
-  assert.equal(review.status, "in_review");
-  assert.equal(review.currentVersion, 1);
-  assert.equal(review.url, `https://talkto.test/app/shared/${s.server.id}/reviews/${review.id}`);
-  // Publishing posts the link in the target conversation, as the author.
-  const announced = (await messages(s, s.general)).find(
-    (item) => item.id === published.data.messageId,
-  );
-  assert.equal(announced.senderId, s.author);
-  assert.ok(announced.body.includes(review.url));
-
-  // An agent comments on a Markdown quote; the author replies; a person comments on rendered text.
-  const thread = await s.call("annotate_review_doc", {
-    participantId: s.critic,
+/** A comment draft of a person, on a version they see. */
+const draft = (s, person, review, quote, body, extra = {}) =>
+  person("POST", `${s.reviewPath(review)}/drafts`, {
+    kind: "comment",
     requestKey: randomUUID(),
-    reviewId: review.id,
-    quote: "read old ones from us-east-1 for 24 hours",
-    body: "Sessions last 7 days. 24 hours drops most of them.",
+    version: 1,
+    quote,
+    body,
+    ...extra,
+  });
+/** A person's submission of their drafts. */
+const submit = (s, person, review, kind, extra = {}) =>
+  person("POST", `${s.reviewPath(review)}/submissions`, {
+    requestKey: randomUUID(),
+    version: 1,
+    kind,
+    ...extra,
+  });
+/** An agent's review in one call. */
+const review = (s, participantId, reviewId, args, error = false) =>
+  s.call("submit_review", { participantId, requestKey: randomUUID(), reviewId, ...args }, error);
+const updatesOf = async (s, participantId) =>
+  (
+    await s.call("get_updates", {
+      participantId,
+      mode: "start",
+      // No channel selected: only an @mention brings a channel message.
+      channelIds: [],
+      directChats: "own",
+      startAt: "beginning",
+    })
+  ).data.messages;
+
+test("a person's drafts stay theirs until one submission publishes them all", async (t) => {
+  const s = await setup(t);
+  await s.x.control("member", s.x.member(s.account.organizationId, "user_bob"));
+  await s.x.call("user_alice", "PUT", `${s.root}/access/user_bob`);
+  const bob = await website(s.x, "user_bob");
+  const id = (await s.publish()).data.review.id;
+  // An agent's thread to reply to.
+  const critic = await review(s, s.critic, id, {
+    comments: [{ quote: "Create a Redis cluster in each region.", body: "Which instance size?" }],
+  });
+  const threadId = critic.data.published[0];
+  const before = (await messages(s, s.general)).length;
+
+  const first = await draft(
+    s,
+    s.alice,
+    id,
+    "read old ones from us-east-1 for 24 hours",
+    "Too short.",
+  );
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.data.draft.kind, "comment");
+  assert.equal(first.json.data.draft.fit, "current");
+  const second = await draft(s, s.alice, id, "Keep the old cluster for a week.", "Who deletes it?");
+  const reply = await s.alice("POST", `${s.reviewPath(id)}/drafts`, {
+    kind: "reply",
+    requestKey: randomUUID(),
+    annotationId: threadId,
+    body: "r6g.large, like today.",
+  });
+  assert.equal(reply.status, 200, JSON.stringify(reply.json));
+  const doomed = await draft(s, s.alice, id, "Remove the cross-region read", "Delete me.");
+
+  // Nobody else sees them: not another person, not the author, and nothing was posted.
+  const mine = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data;
+  assert.equal(mine.drafts.length, 4);
+  assert.equal(mine.annotations.length, 1, "drafts are not threads");
+  const bobs = (await bob("GET", `${s.root}/reviews/${id}`)).json.data;
+  assert.deepEqual(bobs.drafts, []);
+  assert.equal(bobs.annotations.length, 1);
+  const authors = (await s.call("read_review", { participantId: s.author, reviewId: id })).data;
+  assert.deepEqual(authors.drafts, []);
+  assert.equal(authors.annotations.length, 1);
+  assert.equal((await messages(s, s.general)).length, before);
+
+  // Edit and delete are the author's own; another person's attempt changes nothing.
+  const draftPath = (draftId) => `${s.reviewPath(id)}/drafts/${draftId}`;
+  const edited = await s.alice("PATCH", draftPath(first.json.data.draft.id), {
+    body: "Sessions last 7 days: 24 hours drops most of them.",
     suggestion: "read old ones from us-east-1 for 7 days",
   });
-  assert.equal(thread.data.annotation.state, "open");
-  assert.equal(thread.data.annotation.anchor.start, plan.indexOf("read old ones"));
-  assert.equal(thread.data.annotation.suggestion, "read old ones from us-east-1 for 7 days");
-  const replied = await s.call("reply_to_annotation", {
-    participantId: s.author,
-    requestKey: randomUUID(),
-    reviewId: review.id,
-    annotationId: thread.data.annotation.id,
-    body: "Agreed; I will extend the window.",
-  });
-  assert.equal(replied.data.annotation.replies.length, 1);
-  const person = await s.alice("POST", `${s.root}/people/me/reviews/${review.id}/annotations`, {
-    requestKey: randomUUID(),
-    version: 1,
-    quote: "Keep the old cluster for a week.",
-    body: "Who deletes it after the week?",
-  });
-  assert.equal(person.status, 200, JSON.stringify(person.json));
-  const rendered = await s.alice("POST", `${s.root}/people/me/reviews/${review.id}/annotations`, {
-    requestKey: randomUUID(),
-    version: 1,
-    // As the page shows it: the heading's "## " and the list number are not part of the selection.
-    quote: "Rollback\n\nKeep the old cluster",
-    body: "Name the rollback owner.",
-  });
-  assert.equal(rendered.status, 200, JSON.stringify(rendered.json));
+  assert.equal(edited.status, 200, JSON.stringify(edited.json));
+  assert.equal(edited.json.data.draft.suggestion, "read old ones from us-east-1 for 7 days");
+  const bobEdit = await bob("PATCH", draftPath(second.json.data.draft.id), { body: "Bob's" });
+  assert.equal(bobEdit.status, 404);
+  const bobDelete = await bob("DELETE", draftPath(second.json.data.draft.id));
+  assert.equal(bobDelete.json.data.deleted, false);
+  const deleted = await s.alice("DELETE", draftPath(doomed.json.data.draft.id));
+  assert.equal(deleted.json.data.deleted, true);
   assert.equal(
-    rendered.json.data.annotation.anchor.exact,
-    "Rollback\n\nKeep the old cluster",
-    "the anchor covers the Markdown source",
+    (await s.alice("DELETE", draftPath(doomed.json.data.draft.id))).json.data.deleted,
+    false,
   );
-  const resolved = await s.call("resolve_annotation", {
-    participantId: s.author,
-    reviewId: review.id,
-    annotationId: rendered.json.data.annotation.id,
-  });
-  assert.equal(resolved.data.annotation.state, "resolved");
-  assert.equal(resolved.data.annotation.resolvedById, s.author);
+  assert.equal((await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.drafts.length, 3);
 
-  // A person requests changes: the review moves and the author is @mentioned.
-  const decided = await s.alice("POST", `${s.root}/people/me/reviews/${review.id}/decisions`, {
-    requestKey: randomUUID(),
-    version: 1,
-    kind: "request_changes",
-    summary: "Extend the dual-read window to the session lifetime.",
+  // One submission: every draft published at once, one message that wakes the author.
+  const submitted = await submit(s, s.alice, id, "request_changes", {
+    summary: "Extend the dual-read window.",
   });
-  assert.equal(decided.status, 200, JSON.stringify(decided.json));
-  assert.equal(decided.json.data.review.status, "changes_requested");
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.json));
+  const result = submitted.json.data;
+  assert.equal(result.review.status, "changes_requested");
+  assert.equal(result.submission.kind, "request_changes");
+  assert.equal(result.submission.comments, 2);
+  assert.equal(result.submission.replies, 1);
+  assert.equal(result.published.length, 3);
+  const after = await messages(s, s.general);
+  assert.equal(after.length, before + 1, "one message for the whole review");
+  const told = after.find((item) => item.id === result.messageId);
+  assert.ok(told.body.startsWith("@Author "), told.body);
+  assert.ok(told.body.includes("requested changes"), told.body);
+  assert.ok(told.body.includes("2 comments and 1 reply"), told.body);
+  assert.ok(told.body.includes("Extend the dual-read window."), told.body);
+  assert.ok((await updatesOf(s, s.author)).some((item) => item.id === result.messageId));
+  const published = (await bob("GET", `${s.root}/reviews/${id}`)).json.data;
+  assert.equal(published.annotations.length, 3);
+  assert.equal(published.annotations[0].replies[0].body, "r6g.large, like today.");
+  assert.ok(published.annotations.some((item) => item.body.startsWith("Sessions last 7 days")));
+  assert.deepEqual((await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.drafts, []);
+
+  // Nothing to submit as a plain comment is refused; a decision alone is not.
+  const empty = await submit(s, s.alice, id, "comment");
+  assert.equal(empty.status, 400, JSON.stringify(empty.json));
+  assert.equal(empty.json.error.code, "invalid_input");
+  const approved = await submit(s, bob, id, "approve");
+  assert.equal(approved.status, 200, JSON.stringify(approved.json));
+  assert.equal(approved.json.data.review.status, "changes_requested", "Alice still asks");
+});
+
+test("a comment-only submission keeps the status and tells the author", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish()).data.review.id;
+  await draft(s, s.alice, id, "Create a Redis cluster in each region.", "Which size?");
+  const submitted = await submit(s, s.alice, id, "comment");
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.json));
+  assert.equal(submitted.json.data.review.status, "in_review");
   const told = (await messages(s, s.general)).find(
-    (item) => item.id === decided.json.data.messageId,
+    (item) => item.id === submitted.json.data.messageId,
   );
   assert.ok(told.body.startsWith("@Author "), told.body);
-  const woken = await s.call("get_updates", {
-    participantId: s.author,
-    mode: "start",
-    // No channel selected: only the @mention brings the channel message.
-    channelIds: [],
-    directChats: "own",
-    startAt: "beginning",
-  });
-  assert.ok(
-    woken.data.messages.some((item) => item.id === decided.json.data.messageId),
-    "the mention reaches the author",
-  );
+  assert.ok(told.body.includes("commented on"), told.body);
+  assert.ok(told.body.includes("1 comment"), told.body);
+});
 
-  // The author revises: the open thread follows its quote's replacement only if it survives.
+test("an agent submits several comments, replies and a decision in one call, or nothing", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish()).data.review.id;
+  const before = (await messages(s, s.general)).length;
+  // One bad quote refuses the whole call: nothing is published or posted.
+  const refused = await review(
+    s,
+    s.critic,
+    id,
+    {
+      comments: [
+        { quote: "Create a Redis cluster in each region.", body: "Which size?" },
+        { quote: "a sentence that is not there", body: "Lost." },
+      ],
+      decision: "request_changes",
+    },
+    true,
+  );
+  assert.equal(refused.error.code, "invalid_input");
+  const untouched = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data;
+  assert.equal(untouched.annotations.length, 0);
+  assert.equal(untouched.review.status, "in_review");
+  assert.equal((await messages(s, s.general)).length, before);
+
+  const submitted = await review(s, s.critic, id, {
+    comments: [
+      { quote: "Create a Redis cluster in each region.", body: "Which instance size?" },
+      {
+        quote: "read old ones from us-east-1 for 24 hours",
+        body: "Sessions last 7 days.",
+        suggestion: "read old ones from us-east-1 for 7 days",
+      },
+      {
+        quote: "us-east-1",
+        prefix: "Point the session client back at ",
+        body: "Use the regional alias.",
+      },
+    ],
+    decision: "request_changes",
+    summary: "Three things before this ships.",
+  });
+  assert.equal(submitted.data.review.status, "changes_requested");
+  assert.equal(submitted.data.published.length, 3);
+  const threads = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.annotations;
+  assert.equal(threads.length, 3);
+  assert.equal(threads[2].anchor.start, plan.lastIndexOf("us-east-1"));
+  assert.equal(threads[1].suggestion, "read old ones from us-east-1 for 7 days");
+  const after = await messages(s, s.general);
+  assert.equal(after.length, before + 1);
+  assert.ok(after.at(-1).body.startsWith("@Author Critic requested changes"), after.at(-1).body);
+
+  // The author cannot decide its own review, but answers the threads in one call, which tells
+  // the reviewer whose threads it answered.
+  const own = await review(s, s.author, id, { decision: "approve" }, true);
+  assert.equal(own.error.code, "forbidden");
+  const answered = await review(s, s.author, id, {
+    replies: threads.map((thread) => ({ annotationId: thread.id, body: "Done in version 2." })),
+  });
+  assert.equal(answered.data.submission.replies, 3);
+  assert.equal(answered.data.review.status, "changes_requested");
+  const told = (await messages(s, s.general)).find((item) => item.id === answered.data.messageId);
+  assert.ok(told.body.startsWith("@Critic "), told.body);
+  assert.ok((await updatesOf(s, s.critic)).some((item) => item.id === answered.data.messageId));
+  const repeated = await review(
+    s,
+    s.critic,
+    id,
+    { comments: [{ quote: "us-east-1", body: "Which one?" }] },
+    true,
+  );
+  assert.equal(repeated.error.code, "invalid_input");
+  assert.ok(repeated.error.message.includes("prefix or suffix"), repeated.error.message);
+  const nothing = await review(s, s.critic, id, {}, true);
+  assert.equal(nothing.error.code, "invalid_input");
+});
+
+test("revise carries threads and stale drafts; approval is final", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish()).data.review.id;
+  const critic = await review(s, s.critic, id, {
+    comments: [
+      { quote: "read old ones from us-east-1 for 24 hours", body: "Sessions last 7 days." },
+      { quote: "Keep the old cluster for a week.", body: "Who deletes it?" },
+    ],
+    decision: "request_changes",
+  });
+  const [gone, kept] = critic.data.published;
+  // Alice drafts on version 1, then the author publishes version 2 before she submits.
+  const survives = await draft(s, s.alice, id, "Remove the cross-region read", "Add a date.");
+  const vanishes = await draft(s, s.alice, id, "for 24 hours", "Also too short.");
   const revised = await s.call("revise_review_doc", {
     participantId: s.author,
     requestKey: randomUUID(),
-    reviewId: review.id,
-    markdown: plan
-      .replace("for 24 hours", "for 7 days")
-      .replace(
-        "Keep the old cluster for a week.",
-        "Keep the old cluster for a week.\n\nOwner: platform on-call.",
-      ),
+    reviewId: id,
+    markdown: plan.replace("for 24 hours", "for 7 days"),
     note: "Extend the dual-read window to 7 days",
   });
   assert.equal(revised.data.review.status, "in_review");
   assert.equal(revised.data.version, 2);
   assert.deepEqual(
     revised.data.outdated.map((item) => item.annotationId),
-    [thread.data.annotation.id],
+    [gone],
   );
   assert.deepEqual(
     revised.data.carried.map((item) => item.annotationId),
-    [person.json.data.annotation.id],
+    [kept],
   );
-  const read = await s.alice("GET", `${s.root}/reviews/${review.id}`);
-  assert.equal(read.json.data.version.number, 2);
-  assert.equal(read.json.data.previous.number, 1);
-  assert.equal(read.json.data.versions.length, 2);
-  assert.equal(read.json.data.viewer.canWithdraw, true);
-  const states = Object.fromEntries(
-    read.json.data.annotations.map((item) => [item.id, [item.state, item.version]]),
-  );
-  assert.deepEqual(states[thread.data.annotation.id], ["outdated", 1]);
-  assert.deepEqual(states[person.json.data.annotation.id], ["open", 2]);
-  assert.deepEqual(states[rendered.json.data.annotation.id], ["resolved", 1]);
-  assert.equal(read.json.data.review.openThreads, 1);
-  assert.equal(read.json.data.review.outdatedThreads, 1);
-  // A comment made against the older version is refused rather than misplaced.
-  const stale = await s.alice("POST", `${s.root}/people/me/reviews/${review.id}/annotations`, {
-    requestKey: randomUUID(),
-    version: 1,
-    quote: "Owner: platform on-call.",
-    body: "Late.",
-  });
+  const read = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data;
+  assert.equal(read.version.number, 2);
+  assert.equal(read.previous.number, 1);
+  const fits = Object.fromEntries(read.drafts.map((item) => [item.id, item.fit]));
+  assert.equal(fits[survives.json.data.draft.id], "carried");
+  assert.equal(fits[vanishes.json.data.draft.id], "outdated");
+  // A new draft against the older version is refused rather than misplaced.
+  const stale = await draft(s, s.alice, id, "Remove the cross-region read", "Late.");
   assert.equal(stale.status, 409);
   assert.equal(stale.json.error.code, "review_state_conflict");
+  // A submission names the version it saw.
+  const old = await submit(s, s.alice, id, "comment");
+  assert.equal(old.status, 409);
 
-  // Approval of the current version is final.
-  const approved = await s.alice("POST", `${s.root}/people/me/reviews/${review.id}/decisions`, {
-    requestKey: randomUUID(),
-    version: 2,
-    kind: "approve",
-    summary: "Ship it.",
+  const resolved = await s.call("resolve_annotation", {
+    participantId: s.author,
+    reviewId: id,
+    annotationId: kept,
   });
-  assert.equal(approved.json.data.review.status, "approved");
-  const late = await s.call(
-    "annotate_review_doc",
-    {
-      participantId: s.critic,
-      requestKey: randomUUID(),
-      reviewId: review.id,
-      quote: "Owner: platform on-call.",
-      body: "One more thing.",
-    },
+  assert.equal(resolved.data.annotation.state, "resolved");
+  assert.equal(resolved.data.annotation.resolvedById, s.author);
+  const submitted = await submit(s, s.alice, id, "approve", { version: 2, summary: "Ship it." });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.json));
+  // The critic's request was on version 1; a new version answers it.
+  assert.equal(submitted.json.data.review.status, "approved");
+  assert.deepEqual(
+    submitted.json.data.outdated.map((item) => item.annotationId),
+    [vanishes.json.data.draft.id],
+  );
+  const states = Object.fromEntries(
+    (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.annotations.map((item) => [
+      item.id,
+      [item.state, item.version],
+    ]),
+  );
+  assert.deepEqual(states[survives.json.data.draft.id], ["open", 2]);
+  assert.deepEqual(states[vanishes.json.data.draft.id], ["outdated", 1]);
+  assert.deepEqual(states[gone], ["outdated", 1]);
+  assert.deepEqual(states[kept], ["resolved", 2]);
+
+  const late = await review(
+    s,
+    s.critic,
+    id,
+    { comments: [{ quote: "Remove the cross-region read", body: "One more thing." }] },
     true,
   );
   assert.equal(late.error.code, "review_state_conflict");
   const listed = await s.call("list_review_docs", { participantId: s.critic, status: "approved" });
   assert.deepEqual(
     listed.data.items.map((item) => item.id),
-    [review.id],
+    [id],
   );
-  const decisions = (await s.alice("GET", `${s.root}/reviews/${review.id}`)).json.data.decisions;
+  const submissions = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.submissions;
   assert.deepEqual(
-    decisions.map((item) => [item.version, item.kind]),
+    submissions.map((item) => [item.version, item.kind]),
     [
       [1, "request_changes"],
       [2, "approve"],
     ],
   );
-});
-
-test("quotes that are missing or repeated are refused with what to do", async (t) => {
-  const s = await setup(t);
-  const review = (await s.publish()).data.review;
-  const comment = (quote, extra = {}) =>
-    s.call(
-      "annotate_review_doc",
-      {
-        participantId: s.critic,
-        requestKey: randomUUID(),
-        reviewId: review.id,
-        quote,
-        body: "A note.",
-        ...extra,
-      },
-      true,
-    );
-  const missing = await comment("a sentence that is not there");
-  assert.equal(missing.error.code, "invalid_input");
-  const repeated = await comment("us-east-1");
-  assert.equal(repeated.error.code, "invalid_input");
-  assert.ok(repeated.error.message.includes("prefix or suffix"), repeated.error.message);
-  const chosen = await s.call("annotate_review_doc", {
-    participantId: s.critic,
-    requestKey: randomUUID(),
-    reviewId: review.id,
-    quote: "us-east-1",
-    prefix: "Point the session client back at ",
-    body: "Use the regional alias.",
-  });
-  assert.equal(chosen.data.annotation.anchor.start, plan.lastIndexOf("us-east-1"));
 });
 
 test("retries return the same result; a reused key with other input is refused", async (t) => {
@@ -347,20 +463,35 @@ test("retries return the same result; a reused key with other input is refused",
   assert.equal(again.data.messageId, first.data.messageId);
   const other = await s.publish({ requestKey, title: "Another title" }, true);
   assert.equal(other.error.code, "idempotency_conflict");
-  const decision = {
-    requestKey: randomUUID(),
-    version: 1,
-    kind: "request_changes",
-    summary: "Add a load test.",
-  };
-  const path = `${s.root}/people/me/reviews/${first.data.review.id}/decisions`;
-  const decided = await s.alice("POST", path, decision);
-  const retried = await s.alice("POST", path, decision);
+  const id = first.data.review.id;
+  await draft(s, s.alice, id, "Create a Redis cluster in each region.", "Which size?");
+  const submission = { requestKey: randomUUID(), version: 1, kind: "request_changes" };
+  const path = `${s.reviewPath(id)}/submissions`;
+  const decided = await s.alice("POST", path, submission);
+  const retried = await s.alice("POST", path, submission);
   assert.equal(retried.json.data.created, false);
   assert.equal(retried.json.data.messageId, decided.json.data.messageId);
+  assert.deepEqual(retried.json.data.published, decided.json.data.published);
+  const agentKey = randomUUID();
+  const args = {
+    participantId: s.critic,
+    requestKey: agentKey,
+    reviewId: id,
+    comments: [{ quote: "Remove the cross-region read", body: "When?" }],
+  };
+  const sent = await s.call("submit_review", args);
+  const resent = await s.call("submit_review", args);
+  assert.equal(resent.data.created, false);
+  assert.equal(resent.data.messageId, sent.data.messageId);
+  const changed = await s.call(
+    "submit_review",
+    { ...args, comments: [{ quote: "Remove the cross-region read", body: "Why?" }] },
+    true,
+  );
+  assert.equal(changed.error.code, "idempotency_conflict");
 });
 
-test("permissions: people decide, the author's person withdraws, only the author revises", async (t) => {
+test("permissions: agents act as their own, the author's person withdraws, only the author revises", async (t) => {
   const s = await setup(t, { agentOwnership: "enforce", apiKeySecret: true });
   await s.x.control("member", s.x.member(s.account.organizationId, "user_bob"));
   await s.x.call("user_alice", "PUT", `${s.root}/access/user_bob`);
@@ -368,18 +499,17 @@ test("permissions: people decide, the author's person withdraws, only the author
   const asBob = (name, args, error = true) =>
     s.x.mcp(bobToken, name, { serverId: s.server.id, ...args }, error);
   const bob = await website(s.x, "user_bob");
-  const review = (await s.publish()).data.review;
+  const id = (await s.publish()).data.review.id;
 
   // Bob's MCP connection cannot act as Alice's agents.
-  const impersonated = await asBob("annotate_review_doc", {
+  const impersonated = await asBob("submit_review", {
     participantId: s.critic,
     requestKey: randomUUID(),
-    reviewId: review.id,
-    quote: "Create a Redis cluster in each region.",
-    body: "Bob as Critic.",
+    reviewId: id,
+    comments: [{ quote: "Create a Redis cluster in each region.", body: "Bob as Critic." }],
   });
   assert.equal(impersonated.error.code, "forbidden");
-  // Bob's own agent reads and comments, but does not revise Alice's agent's review.
+  // Bob's own agent reads and reviews, but does not revise Alice's agent's review.
   const dana = (
     await asBob(
       "register_participant",
@@ -387,62 +517,47 @@ test("permissions: people decide, the author's person withdraws, only the author
       false,
     )
   ).data.item.id;
-  const read = await asBob("read_review", { participantId: dana, reviewId: review.id }, false);
+  const read = await asBob("read_review", { participantId: dana, reviewId: id }, false);
   assert.equal(read.data.version.markdown, plan);
   await asBob(
-    "annotate_review_doc",
+    "submit_review",
     {
       participantId: dana,
       requestKey: randomUUID(),
-      reviewId: review.id,
-      quote: "Create a Redis cluster in each region.",
-      body: "Which instance size?",
+      reviewId: id,
+      comments: [{ quote: "Create a Redis cluster in each region.", body: "Which size?" }],
     },
     false,
   );
   const revised = await asBob("revise_review_doc", {
     participantId: dana,
     requestKey: randomUUID(),
-    reviewId: review.id,
+    reviewId: id,
     markdown: `${plan}\nDana was here.\n`,
     note: "Dana's edit",
   });
   assert.equal(revised.error.code, "forbidden");
 
   // Agents' tokens cannot use the people's routes.
-  const decisions = `${s.root}/people/me/reviews/${review.id}/decisions`;
-  const asAgent = await s.x.raw(decisions, {
+  const asAgent = await s.x.raw(`${s.reviewPath(id)}/submissions`, {
     method: "POST",
     headers: { authorization: `Bearer ${s.credential}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      requestKey: randomUUID(),
-      version: 1,
-      kind: "approve",
-      summary: "An agent approving.",
-    }),
+    body: JSON.stringify({ requestKey: randomUUID(), version: 1, kind: "approve" }),
   });
   assert.notEqual(asAgent.status, 200);
 
-  // Bob reads and decides like any person on the server, but cannot withdraw.
-  const bobRead = await bob("GET", `${s.root}/reviews/${review.id}`);
+  // Bob reads and submits like any person on the server, but cannot withdraw.
+  const bobRead = await bob("GET", `${s.root}/reviews/${id}`);
   assert.equal(bobRead.status, 200);
   assert.equal(bobRead.json.data.viewer.canWithdraw, false);
-  const bobDecision = await bob("POST", decisions, {
-    requestKey: randomUUID(),
-    version: 1,
-    kind: "request_changes",
+  const bobDecision = await submit(s, bob, id, "request_changes", {
     summary: "Add the instance size.",
   });
   assert.equal(bobDecision.status, 200, JSON.stringify(bobDecision.json));
   // Alice's approval does not override Bob's open request for changes.
-  const aliceApproval = await s.alice("POST", decisions, {
-    requestKey: randomUUID(),
-    version: 1,
-    kind: "approve",
-    summary: "Fine by me.",
-  });
+  const aliceApproval = await submit(s, s.alice, id, "approve");
   assert.equal(aliceApproval.json.data.review.status, "changes_requested");
-  const withdraw = `${s.root}/people/me/reviews/${review.id}/withdraw`;
+  const withdraw = `${s.reviewPath(id)}/withdraw`;
   const bobWithdraw = await bob("POST", withdraw, {});
   assert.equal(bobWithdraw.status, 403);
   assert.equal(bobWithdraw.json.error.code, "forbidden");
@@ -463,7 +578,7 @@ test("permissions: people decide, the author's person withdraws, only the author
     {
       participantId: s.author,
       requestKey: randomUUID(),
-      reviewId: review.id,
+      reviewId: id,
       markdown: `${plan}\nToo late.\n`,
       note: "After withdrawal",
     },
@@ -478,15 +593,236 @@ test("a review in a direct chat tells the author there", async (t) => {
   assert.equal(person.status, 200, JSON.stringify(person.json));
   const personId = person.json.data.item.id;
   const published = await s.publish({ target: { kind: "direct", recipientId: personId } });
-  const review = published.data.review;
-  assert.notEqual(review.conversationId, s.general);
-  const decided = await s.alice("POST", `${s.root}/people/me/reviews/${review.id}/decisions`, {
-    requestKey: randomUUID(),
-    version: 1,
-    kind: "request_changes",
-    summary: "Split the plan in two.",
-  });
-  const chat = await messages(s, review.conversationId);
+  const id = published.data.review.id;
+  assert.notEqual(published.data.review.conversationId, s.general);
+  await draft(s, s.alice, id, "Create a Redis cluster in each region.", "Split the plan.");
+  const decided = await submit(s, s.alice, id, "request_changes");
+  const chat = await messages(s, published.data.review.conversationId);
   // The critic is not in this chat but reads it (all conversations are server-readable).
   assert.ok(chat.some((item) => item.id === decided.json.data.messageId));
+});
+
+/* HTML reviews: a small site of three linked pages, a shared stylesheet, an image and a script. */
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const page = (title, body) =>
+  `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><link rel="stylesheet" href="style.css"></head><body><nav><a href="index.html">Home</a> <a href="setup.html">Setup</a> <a href="faq.html">FAQ</a></nav>${body}<script src="tabs.js"></script></body></html>`;
+const site = (changes = {}) => ({
+  entry: "index.html",
+  files: [
+    {
+      path: "index.html",
+      text: page(
+        "Home",
+        '<h1>Session storage</h1><p>Sessions move to regional clusters.</p><img src="img/map.png" alt="Map">',
+      ),
+    },
+    {
+      path: "setup.html",
+      text:
+        changes.setup ??
+        page(
+          "Setup",
+          "<h1>Setup</h1><p>Create a Redis cluster in each region before the cutover.</p>",
+        ),
+    },
+    {
+      path: "faq.html",
+      text:
+        changes.faq ??
+        page("FAQ", "<h1>FAQ</h1><p>Old sessions are read from us-east-1 for 24 hours.</p>"),
+    },
+    { path: "style.css", text: "body { font-family: sans-serif; }" },
+    { path: "tabs.js", text: "document.documentElement.dataset.ready = 'yes';" },
+    { path: "img/map.png", base64: png.toString("base64") },
+  ],
+});
+
+test("an HTML site is published, read and served from its signed address with a strict policy", async (t) => {
+  const s = await setup(t);
+  const published = await s.publish({ markdown: undefined, site: site() });
+  const id = published.data.review.id;
+  assert.equal(published.data.review.format, "site");
+  const announced = (await messages(s, s.general)).find(
+    (item) => item.id === published.data.messageId,
+  );
+  assert.ok(announced.body.includes("3 pages"), announced.body);
+  // An agent reads the file list and the entry page, or the page it names.
+  const read = (await s.call("read_review", { participantId: s.critic, reviewId: id })).data;
+  assert.equal(read.version.format, "site");
+  assert.deepEqual(
+    read.version.site.files.map((file) => file.path),
+    ["index.html", "setup.html", "faq.html", "style.css", "tabs.js", "img/map.png"],
+  );
+  assert.equal(read.version.file.path, "index.html");
+  assert.ok(read.version.file.text.includes("<h1>Session storage</h1>"));
+  const setupPage = await s.call("read_review", {
+    participantId: s.critic,
+    reviewId: id,
+    path: "setup.html",
+  });
+  assert.ok(setupPage.data.version.file.text.includes("Create a Redis cluster"));
+  const binary = await s.call(
+    "read_review",
+    { participantId: s.critic, reviewId: id, path: "img/map.png" },
+    true,
+  );
+  assert.equal(binary.error.code, "invalid_input");
+
+  // A person's read gives the address the files are served below.
+  const detail = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data;
+  const base = new URL(detail.version.site.filesUrl);
+  assert.equal(base.origin, "https://talkto.test");
+  assert.ok(base.pathname.startsWith(`/v1/review-files/${s.server.id}/${id}/`));
+  const fetchFile = (path, init) => s.x.raw(`${base.pathname}${path}`, init);
+  const csp = (response) => response.headers.get("content-security-policy") ?? "";
+  const entry = await fetchFile("index.html");
+  assert.equal(entry.status, 200);
+  assert.equal(entry.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.ok(csp(entry).includes("default-src 'none'"), csp(entry));
+  assert.ok(csp(entry).includes("connect-src 'none'"), csp(entry));
+  assert.ok(csp(entry).includes("sandbox allow-scripts allow-modals"), csp(entry));
+  assert.equal(entry.headers.get("x-content-type-options"), "nosniff");
+  assert.ok((await entry.text()).includes("Session storage"));
+  const image = await fetchFile("img/map.png");
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  const missing = await fetchFile("nothing.html");
+  assert.equal(missing.status, 404);
+  assert.ok(csp(missing).includes("default-src 'none'"));
+  // A forged or expired address opens nothing, and says so under the same policy.
+  const [, , , , , token] = base.pathname.split("/");
+  const [version, expires, mac] = token.split(".");
+  const swap = (value) => base.pathname.replace(token, value);
+  const forged = await s.x.raw(`${swap(`${version}.${expires}.${"A".repeat(22)}`)}index.html`);
+  assert.equal(forged.status, 403);
+  assert.ok(csp(forged).includes("connect-src 'none'"));
+  const longer = await s.x.raw(`${swap(`${version}.${Number(expires) + 1800}.${mac}`)}index.html`);
+  assert.equal(longer.status, 403, "a later expiry is not signed");
+  const expired = await s.x.raw(`${swap(`${version}.1000.${mac}`)}index.html`);
+  assert.equal(expired.status, 403);
+  const otherReview = await s.x.raw(`${base.pathname.replace(id, randomUUID())}index.html`);
+  assert.equal(otherReview.status, 403);
+
+  // The viewer's page document is kept and served below the page, or asks for a new address.
+  const kept = await fetchFile("setup.html", {
+    method: "POST",
+    headers: { "content-type": "text/html" },
+    body: "<!doctype html><p>Setup, with the annotation bridge</p>",
+  });
+  assert.equal(kept.status, 200);
+  const frameUrl = new URL((await kept.json()).url);
+  assert.equal(frameUrl.pathname, `${base.pathname}setup.html`);
+  const frame = await s.x.raw(`${frameUrl.pathname}${frameUrl.search}`);
+  assert.ok((await frame.text()).includes("with the annotation bridge"));
+  assert.ok(csp(frame).includes("connect-src 'none'"));
+  const gone = await s.x.raw(`${frameUrl.pathname}?frame=${"x".repeat(24)}`);
+  assert.ok((await gone.text()).includes("/v1/review-files/frame-gone.js"));
+  const forgedFrame = await s.x.raw(
+    `${swap(`${version}.${expires}.${"A".repeat(22)}`)}setup.html`,
+    {
+      method: "POST",
+      body: "<p>stored?</p>",
+    },
+  );
+  assert.equal(forgedFrame.status, 403);
+});
+
+test("HTML comments anchor to a page and follow it to the next version, or become outdated", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish({ markdown: undefined, site: site() })).data.review.id;
+  // An agent comments on two pages; a quote on the wrong page is refused.
+  const wrong = await review(
+    s,
+    s.critic,
+    id,
+    { comments: [{ quote: "Create a Redis cluster in each region", body: "x" }] },
+    true,
+  );
+  assert.equal(wrong.error.code, "invalid_input", "the entry page does not hold it");
+  const submitted = await review(s, s.critic, id, {
+    comments: [
+      {
+        page: "setup.html",
+        quote: "Create a Redis cluster in each region",
+        body: "Which instance size?",
+      },
+      { page: "faq.html", quote: "for 24 hours", body: "Sessions last 7 days." },
+    ],
+    decision: "request_changes",
+  });
+  const [onSetup, onFaq] = submitted.data.published;
+  // A person drafts on the entry page with the viewer's anchor.
+  const htmlAnchor = JSON.stringify({ originalText: "regional clusters", htmlAnchor: { v: 1 } });
+  const drafted = await draft(s, s.alice, id, "regional clusters", "Which regions?", {
+    page: "index.html",
+    htmlAnchor,
+  });
+  assert.equal(drafted.status, 200, JSON.stringify(drafted.json));
+  assert.equal(drafted.json.data.draft.page, "index.html");
+  assert.equal(drafted.json.data.draft.htmlAnchor, htmlAnchor);
+  const unknownPage = await draft(s, s.alice, id, "x", "y", { page: "nope.html" });
+  assert.equal(unknownPage.status, 400);
+  await submit(s, s.alice, id, "comment");
+  const threads = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.annotations;
+  assert.deepEqual(
+    threads.map((item) => [item.page, item.anchor.exact]),
+    [
+      ["setup.html", "Create a Redis cluster in each region"],
+      ["faq.html", "for 24 hours"],
+      ["index.html", "regional clusters"],
+    ],
+  );
+  assert.equal(threads[2].htmlAnchor, htmlAnchor);
+
+  // Version 2 keeps the setup sentence and rewrites the FAQ.
+  const revised = await s.call("revise_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    reviewId: id,
+    site: site({
+      setup: page(
+        "Setup",
+        "<h1>Setup</h1><p>First, back up.</p><p>Create a Redis cluster in each region before the cutover.</p>",
+      ),
+      faq: page("FAQ", "<h1>FAQ</h1><p>Old sessions are read from us-east-1 for 7 days.</p>"),
+    }),
+    note: "Extend the window",
+  });
+  assert.deepEqual(
+    revised.data.carried.map((item) => item.annotationId).sort(),
+    [onSetup, threads[2].id].sort(),
+  );
+  assert.deepEqual(
+    revised.data.outdated.map((item) => item.annotationId),
+    [onFaq],
+  );
+  const states = Object.fromEntries(
+    (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.annotations.map((item) => [
+      item.id,
+      [item.state, item.version, item.page],
+    ]),
+  );
+  assert.deepEqual(states[onSetup], ["open", 2, "setup.html"]);
+  assert.deepEqual(states[onFaq], ["outdated", 1, "faq.html"]);
+  // Back to Markdown: every open page thread is outdated.
+  const markdown = await s.call("revise_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    reviewId: id,
+    markdown: plan,
+    note: "As Markdown",
+  });
+  assert.equal(markdown.data.carried.length, 0);
+  assert.equal(markdown.data.outdated.length, 2);
+});
+
+test("without a file store, HTML reviews are refused and Markdown still works", async (t) => {
+  const s = await setup(t, { reviewFiles: false });
+  const refused = await s.publish({ markdown: undefined, site: site() }, true);
+  assert.equal(refused.error.code, "invalid_input");
+  assert.ok(refused.error.message.includes("markdown"), refused.error.message);
+  assert.equal((await s.publish()).data.review.format, "markdown");
 });

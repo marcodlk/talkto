@@ -6,16 +6,21 @@ import { ThemeProvider } from "@plannotator/ui/components/ThemeProvider";
 import { parseMarkdownToBlocks } from "@plannotator/ui/utils/parser";
 import { AnnotationType, type Annotation } from "@plannotator/ui/types";
 import { ApiError } from "../api.js";
-import { reviewApi, type Detail } from "./api.js";
+import { reviewApi, type Detail, type NewComment } from "./api.js";
 import { rendered, sameQuote, selectionIn, type Selected } from "./quote.js";
+import { isPage } from "./links.js";
 
 const MarkdownDiff = lazy(() =>
   import("@plannotator/ui/components/MarkdownDiff").then((module) => ({
     default: module.MarkdownDiff,
   })),
 );
+// The HTML viewer and its bridge load only for an HTML review.
+const SiteDocument = lazy(() =>
+  import("./site.js").then((module) => ({ default: module.SiteDocument })),
+);
 
-/** How often an open review checks for new comments, versions and decisions. */
+/** How often an open review checks for new comments, versions and submissions. */
 const pollMs = 5000;
 /** A review status as people read it. */
 const label = (status: string) =>
@@ -39,6 +44,7 @@ const problem = (cause: unknown) =>
 const final = (status: string) => status === "approved" || status === "withdrawn";
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 type Filter = "open" | "resolved" | "outdated";
 
@@ -62,10 +68,16 @@ export function ReviewFrame({
   const [detail, setDetail] = useState<Detail | null>(null);
   const [version, setVersion] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("open");
   const [changes, setChanges] = useState(false);
+  // An HTML version: the page shown, the fragment to scroll to, and whether the comments list
+  // shows this page's or every page's.
+  const [page, setPage] = useState<string | null>(null);
+  const [fragment, setFragment] = useState<string | undefined>(undefined);
+  const [everyPage, setEveryPage] = useState(false);
   const pending = useRef<Annotation[]>([]);
   const [, redraw] = useState(0);
 
@@ -118,21 +130,76 @@ export function ReviewFrame({
   const names = new Map<string, string>(
     detail.included.participants.map((item) => [item.id, item.name]),
   );
-  const name = (id: string | undefined) => (id === undefined ? "Someone" : (names.get(id) ?? id));
+  const me = data.viewer?.participantId;
+  const name = (id: string | undefined) =>
+    id === undefined ? "Someone" : id === me ? "You" : (names.get(id) ?? id);
   const shown = data.version.number;
   const current = shown === review.currentVersion;
   const writable = current && !final(review.status);
+  const site = data.version.site;
+  const pages = site === undefined ? [] : site.files.filter((file) => isPage(file.path));
+  const shownPage =
+    site === undefined
+      ? null
+      : page !== null && pages.some((file) => file.path === page)
+        ? page
+        : site.entry;
   const here = data.annotations.filter((thread) => onVersion(thread, shown));
+  // A page's threads; a thread without a page belongs to a Markdown version.
+  const onPage = (item: { readonly page?: string }) =>
+    shownPage === null || everyPage || item.page === shownPage;
   const counts = {
-    open: here.filter((t) => t.state === "open").length,
-    resolved: here.filter((t) => t.state === "resolved").length,
-    outdated: here.filter((t) => t.state === "outdated").length,
+    open: here.filter((t) => t.state === "open" && onPage(t)).length,
+    resolved: here.filter((t) => t.state === "resolved" && onPage(t)).length,
+    outdated: here.filter((t) => t.state === "outdated" && onPage(t)).length,
   };
   const listed = here
-    .filter((thread) => thread.state === filter)
+    .filter((thread) => thread.state === filter && onPage(thread))
     // A copy, sorted: Array.prototype.toSorted is newer than the browsers TalkTo supports.
     .slice()
-    .sort((a, b) => a.anchor.start - b.anchor.start);
+    .sort((a, b) => (a.page ?? "").localeCompare(b.page ?? "") || a.anchor.start - b.anchor.start);
+  const drafts = data.drafts;
+  const commentDrafts = drafts.filter((item) => item.kind === "comment");
+  const listedDrafts = commentDrafts.filter(onPage);
+  // Drafts drawn on the document: those written on the version shown.
+  const drawnDrafts = commentDrafts.filter(
+    (item) => item.version === shown && (shownPage === null || item.page === shownPage),
+  );
+  // The threads drawn on the document: open ones, resolved ones while that tab is open, and
+  // outdated ones only on the version that still has their words.
+  const drawn = here.filter(
+    (t) =>
+      (shownPage === null || t.page === shownPage) &&
+      (t.state === "open"
+        ? true
+        : t.state === "resolved"
+          ? filter === "resolved"
+          : t.version === shown),
+  );
+  const comment = (input: Omit<NewComment, "version">, local: Annotation | null) => {
+    if (local !== null) {
+      pending.current = [...pending.current, local];
+      redraw((n) => n + 1);
+    }
+    void act(async () => {
+      try {
+        await api.comment({ version: shown, ...input });
+      } finally {
+        if (local !== null)
+          pending.current = pending.current.filter((item) => item.id !== local.id);
+      }
+    });
+  };
+  const openPage = (path: string, hash?: string) => {
+    setPage(path);
+    setFragment(hash);
+    setNote(null);
+  };
+  /** Select a thread or draft; on an HTML version, show its page first. */
+  const choose = (id: string, itemPage: string | undefined) => {
+    if (itemPage !== undefined && itemPage !== shownPage) openPage(itemPage);
+    setSelected(id);
+  };
 
   return (
     <ThemeProvider defaultTheme="system" storageKey="talkto-theme">
@@ -162,6 +229,7 @@ export function ReviewFrame({
                   <option key={item.number} value={item.number}>
                     {item.number}
                     {item.number === review.currentVersion ? " (current)" : ""}
+                    {item.format === "site" ? " · HTML" : ""}
                     {item.note === undefined ? "" : ` · ${item.note}`}
                   </option>
                 ))}
@@ -181,7 +249,7 @@ export function ReviewFrame({
         </header>
         {!current && (
           <p className="rf-note">
-            You are reading version {shown}. Comments and decisions apply to version{" "}
+            You are reading version {shown}. Comments and reviews apply to version{" "}
             {review.currentVersion}.{" "}
             <button
               type="button"
@@ -200,9 +268,61 @@ export function ReviewFrame({
             {error}
           </p>
         )}
+        {note !== null && (
+          <p className="rf-note" role="status">
+            {note}
+          </p>
+        )}
         <div className="rf-body">
           <section className="rf-document" aria-label="Document">
-            {changes && data.previous !== undefined ? (
+            {site !== undefined && shownPage !== null ? (
+              <>
+                <nav className="rf-pages" aria-label="Pages">
+                  {pages.map((file) => {
+                    const threads = here.filter(
+                      (t) => t.page === file.path && t.state === "open",
+                    ).length;
+                    const mine = commentDrafts.filter((d) => d.page === file.path).length;
+                    return (
+                      <button
+                        key={file.path}
+                        type="button"
+                        className={file.path === shownPage ? "rf-page rf-on" : "rf-page"}
+                        aria-current={file.path === shownPage ? "page" : undefined}
+                        onClick={() => openPage(file.path)}
+                      >
+                        {file.path}
+                        <span
+                          className="rf-count"
+                          aria-label={`${plural(threads, "open comment", "open comments")}${mine > 0 ? `, ${plural(mine, "draft", "drafts")}` : ""}`}
+                        >
+                          {threads}
+                          {mine > 0 ? ` +${mine}` : ""}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </nav>
+                <Suspense fallback={<p className="rf-status">Loading the page…</p>}>
+                  <SiteDocument
+                    key={`${review.id}:${shown}:${shownPage}`}
+                    filesUrl={site.filesUrl}
+                    files={site.files.map((file) => file.path)}
+                    page={shownPage}
+                    fragment={fragment}
+                    threads={drawn}
+                    drafts={drawnDrafts}
+                    name={name}
+                    writable={writable}
+                    selected={selected}
+                    onSelect={setSelected}
+                    onOpenPage={openPage}
+                    onNote={setNote}
+                    onComment={(input) => comment(input, null)}
+                  />
+                </Suspense>
+              </>
+            ) : changes && data.previous !== undefined && data.version.markdown !== undefined ? (
               <Suspense fallback={<p className="rf-status">Loading changes…</p>}>
                 <MarkdownDiff
                   originalMarkdown={data.previous.markdown}
@@ -213,42 +333,73 @@ export function ReviewFrame({
             ) : (
               <Document
                 key={`${review.id}:${shown}`}
-                markdown={data.version.markdown}
-                // Open threads, resolved ones while that tab is open, and outdated ones only on
-                // the version that still has their words.
-                threads={here.filter((t) =>
-                  t.state === "open"
-                    ? true
-                    : t.state === "resolved"
-                      ? filter === "resolved"
-                      : t.version === shown,
-                )}
+                markdown={data.version.markdown ?? ""}
+                threads={drawn}
+                drafts={drawnDrafts}
                 pending={pending.current}
                 name={name}
                 writable={writable}
                 selected={selected}
                 onSelect={setSelected}
-                onComment={(annotation, context) => {
-                  pending.current = [...pending.current, annotation];
-                  redraw((n) => n + 1);
-                  void act(async () => {
-                    try {
-                      await api.annotate({
-                        version: shown,
-                        quote: context?.quote ?? annotation.originalText,
-                        prefix: context?.prefix,
-                        suffix: context?.suffix,
-                        body: annotation.text ?? "",
-                      });
-                    } finally {
-                      pending.current = pending.current.filter((item) => item.id !== annotation.id);
-                    }
-                  });
-                }}
+                onComment={(annotation, context) =>
+                  comment(
+                    {
+                      quote: context?.quote ?? annotation.originalText,
+                      prefix: context?.prefix,
+                      suffix: context?.suffix,
+                      page: undefined,
+                      htmlAnchor: undefined,
+                      body: annotation.text ?? "",
+                    },
+                    annotation,
+                  )
+                }
               />
             )}
           </section>
           <aside className="rf-threads" aria-label="Comments">
+            {site !== undefined && (
+              <div className="rf-scope" role="group" aria-label="Which pages' comments">
+                <button
+                  type="button"
+                  className={everyPage ? "rf-tab" : "rf-tab rf-on"}
+                  aria-pressed={!everyPage}
+                  onClick={() => setEveryPage(false)}
+                >
+                  This page
+                </button>
+                <button
+                  type="button"
+                  className={everyPage ? "rf-tab rf-on" : "rf-tab"}
+                  aria-pressed={everyPage}
+                  onClick={() => setEveryPage(true)}
+                >
+                  All pages
+                </button>
+              </div>
+            )}
+            {listedDrafts.length > 0 && (
+              <section className="rf-drafts" aria-label="Your drafts">
+                <h2>
+                  Your drafts <span>only you see them until you submit</span>
+                </h2>
+                <ol className="rf-list">
+                  {listedDrafts.map((item) => (
+                    <DraftCard
+                      key={`${item.id}:${item.updatedAt}`}
+                      draft={item}
+                      current={review.currentVersion}
+                      everyPage={everyPage && site !== undefined}
+                      selected={selected === item.id}
+                      busy={busy}
+                      onSelect={() => choose(item.id, item.page)}
+                      onEdit={(body) => act(() => api.edit(item.id, body, item.suggestion))}
+                      onDelete={() => act(() => api.remove(item.id))}
+                    />
+                  ))}
+                </ol>
+              </section>
+            )}
             <div className="rf-tabs" role="tablist">
               {tabs.map(([tab, title]) => (
                 <button
@@ -279,12 +430,18 @@ export function ReviewFrame({
                   <Thread
                     key={thread.id}
                     thread={thread}
+                    drafts={drafts.filter(
+                      (item) => item.kind === "reply" && item.annotationId === thread.id,
+                    )}
                     name={name}
+                    everyPage={everyPage && site !== undefined}
                     selected={selected === thread.id}
                     writable={writable}
                     busy={busy}
-                    onSelect={() => setSelected(thread.id)}
+                    onSelect={() => choose(thread.id, thread.page)}
                     onReply={(body) => act(() => api.reply(thread.id, body))}
+                    onEditDraft={(id, body) => act(() => api.edit(id, body, undefined))}
+                    onDeleteDraft={(id) => act(() => api.remove(id))}
                     onState={(state) => act(() => api.setState(thread.id, state))}
                   />
                 ))}
@@ -292,12 +449,12 @@ export function ReviewFrame({
             )}
           </aside>
         </div>
-        <Decisions
+        <SubmitBar
           detail={data}
           name={name}
           busy={busy}
-          onDecide={(kind, summary) => act(() => api.decide(review.currentVersion, kind, summary))}
-          onWithdraw={(note) => act(() => api.withdraw(note))}
+          onSubmit={(kind, summary) => act(() => api.submit(review.currentVersion, kind, summary))}
+          onWithdraw={(text) => act(() => api.withdraw(text))}
         />
       </main>
     </ThemeProvider>
@@ -320,6 +477,7 @@ const blockAt = (
 function Document({
   markdown,
   threads,
+  drafts,
   pending,
   name,
   writable,
@@ -329,6 +487,7 @@ function Document({
 }: {
   readonly markdown: string;
   readonly threads: ReadonlyArray<RV.Annotation>;
+  readonly drafts: ReadonlyArray<RV.Draft>;
   readonly pending: ReadonlyArray<Annotation>;
   readonly name: (id: string | undefined) => string;
   readonly writable: boolean;
@@ -352,19 +511,29 @@ function Document({
     document.addEventListener("selectionchange", remember);
     return () => document.removeEventListener("selectionchange", remember);
   }, []);
-  const saved = threads.map((thread) => ({
-    id: thread.id,
+  const place = (id: string, anchor: RV.Anchor, body: string, author: string, at: string) => ({
+    id,
     // The block the quote starts in, so a quote that appears in several blocks is drawn where
     // it was made; the viewer finds the words inside that block.
-    blockId: blockAt(blocks, markdown, thread.anchor.start),
+    blockId: blockAt(blocks, markdown, anchor.start),
     startOffset: 0,
     endOffset: 0,
     type: AnnotationType.COMMENT,
-    text: thread.body,
-    originalText: rendered(thread.anchor.exact),
-    createdA: Date.parse(thread.createdAt),
-    author: name(thread.authorId),
-  }));
+    text: body,
+    originalText: rendered(anchor.exact),
+    createdA: Date.parse(at),
+    author,
+  });
+  const saved = [
+    ...threads.map((thread) =>
+      place(thread.id, thread.anchor, thread.body, name(thread.authorId), thread.createdAt),
+    ),
+    ...drafts.flatMap((item) =>
+      item.anchor === undefined
+        ? []
+        : [place(item.id, item.anchor, item.body, "You (draft)", item.createdAt)],
+    ),
+  ];
   const annotations = [...saved, ...pending];
   // The viewer draws given comments only when asked: repaint whenever the threads change.
   const drawn = saved.map((item) => `${item.id}:${item.blockId}:${item.originalText}`).join("\n");
@@ -412,23 +581,186 @@ function Document({
   );
 }
 
+/** The quote a thread or draft comments on, with its page when the list shows every page. */
+function Quote({
+  exact,
+  page,
+  everyPage,
+}: {
+  readonly exact: string;
+  readonly page: string | undefined;
+  readonly everyPage: boolean;
+}) {
+  return (
+    <>
+      {everyPage && page !== undefined && <p className="rf-on-page">{page}</p>}
+      <blockquote className="rf-quote">{page === undefined ? rendered(exact) : exact}</blockquote>
+    </>
+  );
+}
+
+/** A draft's text with Edit and Delete, or its editor. */
+function DraftBody({
+  draft,
+  busy,
+  onEdit,
+  onDelete,
+}: {
+  readonly draft: RV.Draft;
+  readonly busy: boolean;
+  readonly onEdit: (body: string) => Promise<void>;
+  readonly onDelete: () => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [body, setBody] = useState<string>(draft.body);
+  if (editing)
+    return (
+      <form
+        className="rf-reply"
+        onClick={(event) => event.stopPropagation()}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (body.trim() === "") return;
+          void onEdit(body.trim()).then(() => setEditing(false));
+        }}
+      >
+        <textarea
+          aria-label="Edit draft"
+          rows={3}
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+        />
+        <div className="rf-actions">
+          <button
+            type="button"
+            className="rf-quiet"
+            onClick={() => {
+              setBody(draft.body);
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </button>
+          <button type="submit" disabled={busy || body.trim() === ""}>
+            Save
+          </button>
+        </div>
+      </form>
+    );
+  return (
+    <>
+      <p className="rf-text">{draft.body}</p>
+      <div className="rf-actions rf-draft-actions">
+        <button
+          type="button"
+          className="rf-quiet"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            setBody(draft.body);
+            setEditing(true);
+          }}
+        >
+          Edit
+        </button>
+        <button
+          type="button"
+          className="rf-quiet"
+          disabled={busy}
+          onClick={(event) => {
+            event.stopPropagation();
+            void onDelete();
+          }}
+        >
+          Delete
+        </button>
+      </div>
+    </>
+  );
+}
+
+/** A comment the person has not submitted yet: only they see it, and they may change it. */
+function DraftCard({
+  draft,
+  current,
+  everyPage,
+  selected,
+  busy,
+  onSelect,
+  onEdit,
+  onDelete,
+}: {
+  readonly draft: RV.Draft;
+  readonly current: number;
+  readonly everyPage: boolean;
+  readonly selected: boolean;
+  readonly busy: boolean;
+  readonly onSelect: () => void;
+  readonly onEdit: (body: string) => Promise<void>;
+  readonly onDelete: () => Promise<void>;
+}) {
+  const item = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (selected) item.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selected]);
+  return (
+    <li
+      ref={item}
+      className={`rf-thread rf-draft${selected ? " rf-selected" : ""}`}
+      onClick={onSelect}
+    >
+      <p className="rf-draft-label">Draft</p>
+      {draft.anchor !== undefined && (
+        <Quote exact={draft.anchor.exact} page={draft.page} everyPage={everyPage} />
+      )}
+      {draft.fit === "carried" && (
+        <p className="rf-badge rf-carried">
+          Written on version {draft.version}; its text is still in version {current}, where it will
+          be published.
+        </p>
+      )}
+      {draft.fit === "outdated" && (
+        <p className="rf-badge">
+          Version {current} no longer has this text: it will be published as outdated on version{" "}
+          {draft.version}.
+        </p>
+      )}
+      <DraftBody draft={draft} busy={busy} onEdit={onEdit} onDelete={onDelete} />
+      {draft.suggestion !== undefined && (
+        <div className="rf-suggestion">
+          <span>Suggested text</span>
+          <pre>{draft.suggestion}</pre>
+        </div>
+      )}
+    </li>
+  );
+}
+
 function Thread({
   thread,
+  drafts,
   name,
+  everyPage,
   selected,
   writable,
   busy,
   onSelect,
   onReply,
+  onEditDraft,
+  onDeleteDraft,
   onState,
 }: {
   readonly thread: RV.Annotation;
+  readonly drafts: ReadonlyArray<RV.Draft>;
   readonly name: (id: string | undefined) => string;
+  readonly everyPage: boolean;
   readonly selected: boolean;
   readonly writable: boolean;
   readonly busy: boolean;
   readonly onSelect: () => void;
   readonly onReply: (body: string) => Promise<void>;
+  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<void>;
+  readonly onDeleteDraft: (id: RV.DraftId) => Promise<void>;
   readonly onState: (state: "resolved" | "open") => Promise<void>;
 }) {
   const [reply, setReply] = useState("");
@@ -442,7 +774,7 @@ function Thread({
       className={`rf-thread rf-thread-${thread.state}${selected ? " rf-selected" : ""}`}
       onClick={onSelect}
     >
-      <blockquote className="rf-quote">{rendered(thread.anchor.exact)}</blockquote>
+      <Quote exact={thread.anchor.exact} page={thread.page} everyPage={everyPage} />
       {thread.state === "outdated" && (
         <p className="rf-badge">Outdated: version {thread.version + 1} no longer has this text.</p>
       )}
@@ -467,6 +799,20 @@ function Thread({
           reply
         />
       ))}
+      {drafts.map((draft) => (
+        <div
+          key={`${draft.id}:${draft.updatedAt}`}
+          className="rf-comment rf-reply-comment rf-draft"
+        >
+          <p className="rf-draft-label">Draft reply</p>
+          <DraftBody
+            draft={draft}
+            busy={busy}
+            onEdit={(body) => onEditDraft(draft.id, body)}
+            onDelete={() => onDeleteDraft(draft.id)}
+          />
+        </div>
+      ))}
       {thread.state === "resolved" && thread.resolvedById !== undefined && (
         <p className="rf-meta">Resolved by {name(thread.resolvedById)}</p>
       )}
@@ -483,7 +829,7 @@ function Thread({
           {thread.state === "open" && (
             <textarea
               aria-label="Reply"
-              placeholder="Reply"
+              placeholder="Reply (a draft until you submit your review)"
               rows={2}
               value={reply}
               onChange={(event) => setReply(event.target.value)}
@@ -492,7 +838,7 @@ function Thread({
           <div className="rf-actions">
             {thread.state === "open" && (
               <button type="submit" disabled={busy || reply.trim() === ""}>
-                Reply
+                Add draft reply
               </button>
             )}
             <button
@@ -531,60 +877,94 @@ function Comment({
   );
 }
 
-/** Approve, request changes or withdraw, with every earlier decision below. */
-function Decisions({
+// Submission kinds arrive as strings (a newer server may add one): unknown kinds read generically.
+const verbs = new Map([
+  ["comment", "Commented"],
+  ["request_changes", "Requested changes"],
+  ["approve", "Approved"],
+]);
+const chips = new Map([
+  ["comment", "in_review"],
+  ["request_changes", "changes_requested"],
+  ["approve", "approved"],
+]);
+
+/**
+ * The person's review: how many drafts it publishes, an optional summary, and Comment, Request
+ * changes or Approve. Withdraw stays apart, for the person who registered the author. Every
+ * earlier submission is listed below.
+ */
+function SubmitBar({
   detail,
   name,
   busy,
-  onDecide,
+  onSubmit,
   onWithdraw,
 }: {
   readonly detail: RV.ReviewDetail;
   readonly name: (id: string | undefined) => string;
   readonly busy: boolean;
-  readonly onDecide: (kind: RV.DecisionKind, summary: string) => Promise<void>;
+  readonly onSubmit: (kind: RV.SubmissionKind, summary: string | undefined) => Promise<void>;
   readonly onWithdraw: (note: string | undefined) => Promise<void>;
 }) {
   const [summary, setSummary] = useState("");
   const review = detail.review;
   const open = !final(review.status);
-  const decide = (kind: RV.DecisionKind) => {
+  const drafts = detail.drafts.length;
+  const outdated = detail.drafts.filter((item) => item.fit === "outdated").length;
+  const submit = (kind: RV.SubmissionKind) => {
     const text = summary.trim();
-    if (text === "") return;
-    void onDecide(kind, text).then(() => setSummary(""));
+    void onSubmit(kind, text === "" ? undefined : text).then(() => setSummary(""));
   };
   return (
-    <footer className="rf-decisions" aria-label="Decision">
+    <footer className="rf-decisions" aria-label="Your review">
       {open ? (
         <div className="rf-decide">
-          <textarea
-            aria-label="Decision summary"
-            placeholder={`Your decision on version ${review.currentVersion}: what is good, what must change`}
-            rows={2}
-            value={summary}
-            onChange={(event) => setSummary(event.target.value)}
-          />
+          <div className="rf-submit-text">
+            <p className="rf-draft-count" aria-live="polite">
+              <strong>{drafts === 0 ? "No drafts" : plural(drafts, "draft", "drafts")}</strong>
+              {drafts > 0 ? " will be published together when you submit." : ""}
+              {outdated > 0
+                ? ` ${plural(outdated, "draft's", "drafts'")} text is no longer in version ${review.currentVersion}: published as outdated.`
+                : ""}
+            </p>
+            <textarea
+              aria-label="Review summary"
+              placeholder={`Summary of your review of version ${review.currentVersion} (optional)`}
+              rows={2}
+              value={summary}
+              onChange={(event) => setSummary(event.target.value)}
+            />
+          </div>
           <div className="rf-actions">
             <button
               type="button"
+              disabled={busy || drafts === 0}
+              title={drafts === 0 ? "Comment on the document first" : undefined}
+              onClick={() => submit("comment")}
+            >
+              Comment
+            </button>
+            <button
+              type="button"
               className="rf-request"
-              disabled={busy || summary.trim() === ""}
-              onClick={() => decide("request_changes")}
+              disabled={busy}
+              onClick={() => submit("request_changes")}
             >
               Request changes
             </button>
             <button
               type="button"
               className="rf-approve"
-              disabled={busy || summary.trim() === ""}
-              onClick={() => decide("approve")}
+              disabled={busy}
+              onClick={() => submit("approve")}
             >
               Approve
             </button>
             {detail.viewer?.canWithdraw === true && (
               <button
                 type="button"
-                className="rf-quiet"
+                className="rf-quiet rf-withdraw"
                 disabled={busy}
                 onClick={() => {
                   if (
@@ -603,20 +983,25 @@ function Decisions({
           This review is {label(review.status).toLowerCase()}. It is final.
         </p>
       )}
-      {detail.decisions.length > 0 && (
+      {detail.submissions.length > 0 && (
         <ol className="rf-history">
-          {detail.decisions
+          {detail.submissions
             .slice()
             .reverse()
             .map((item) => (
-              <li key={`${item.createdAt}:${item.reviewerId}`}>
-                <span
-                  className={`rf-chip rf-${item.kind === "approve" ? "approved" : "changes_requested"}`}
-                >
-                  {item.kind === "approve" ? "Approved" : "Requested changes"}
+              <li key={item.id}>
+                <span className={`rf-chip rf-${chips.get(item.kind) ?? "in_review"}`}>
+                  {verbs.get(item.kind) ?? "Reviewed"}
                 </span>{" "}
                 <strong>{name(item.reviewerId)}</strong> on version {item.version},{" "}
-                <time dateTime={item.createdAt}>{when(item.createdAt)}</time>: {item.summary}
+                <time dateTime={item.createdAt}>{when(item.createdAt)}</time>
+                {item.comments + item.replies > 0
+                  ? `, ${[
+                      ...(item.comments > 0 ? [plural(item.comments, "comment", "comments")] : []),
+                      ...(item.replies > 0 ? [plural(item.replies, "reply", "replies")] : []),
+                    ].join(" and ")}`
+                  : ""}
+                {item.summary === undefined ? "" : `: ${item.summary}`}
               </li>
             ))}
         </ol>

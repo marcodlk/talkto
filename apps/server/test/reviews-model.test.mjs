@@ -137,3 +137,88 @@ test("a repeated quote is carried only where its context clearly agrees", () => 
   const anchor = Anchors.locate(once, { quote }).anchor;
   assert.deepEqual(Anchors.reanchor(anchor, `${once}${quote}${filler}`), { kind: "outdated" });
 });
+
+test("a comment-only submission keeps the status it found and is no request for changes", () => {
+  assert.equal(Status.next("in_review", { kind: "comment" }), "in_review");
+  assert.equal(Status.next("changes_requested", { kind: "comment" }), "changes_requested");
+  assert.equal(Status.next("approved", { kind: "comment" }), null);
+  assert.equal(Status.next("withdrawn", { kind: "comment" }), null);
+  const submissions = [
+    { reviewerId: "ana", kind: "request_changes" },
+    { reviewerId: "ana", kind: "comment" },
+  ];
+  assert.equal(Status.openRequests(submissions, "cy"), 1, "a later comment withdraws nothing");
+});
+
+const RV = await import("@talkto/api/reviews");
+const { Schema } = await import("effect");
+const Site = await load("../src/reviews/site.ts");
+const Files = await load("../src/reviews/files.ts");
+const decodeSite = (value) => Schema.decodeUnknownExit(RV.Site)(value);
+const refused = (value) => {
+  const exit = decodeSite(value);
+  assert.equal(exit._tag, "Failure", JSON.stringify(value).slice(0, 120));
+  return String(exit.cause);
+};
+
+test("a file set needs an HTML entry it holds, distinct relative paths and allowed types", () => {
+  const page = { path: "index.html", text: "<h1>Hi</h1>" };
+  assert.equal(decodeSite({ entry: "index.html", files: [page] })._tag, "Success");
+  refused({ entry: "style.css", files: [page, { path: "style.css", text: "" }] });
+  refused({ entry: "about.html", files: [page] });
+  refused({ entry: "index.html", files: [page, page] });
+  for (const path of ["../secret.html", "/abs.html", "a//b.html", ".hidden/x.html", "x.exe", "x"])
+    refused({ entry: "index.html", files: [page, { path, text: "x" }] });
+  // Binary types only as base64; text either way, but exactly one of them.
+  refused({ entry: "index.html", files: [page, { path: "logo.png", text: "PNG" }] });
+  refused({ entry: "index.html", files: [page, { path: "a.css", text: "", base64: "" }] });
+  refused({ entry: "index.html", files: [page, { path: "logo.png", base64: "not base64!" }] });
+  const png = { path: "img/logo.png", base64: Buffer.from([137, 80, 78, 71]).toString("base64") };
+  assert.equal(decodeSite({ entry: "index.html", files: [page, png] })._tag, "Success");
+});
+
+test("a file set is capped per file, in count and in total", () => {
+  const page = { path: "index.html", text: "<p>x</p>" };
+  const big = (path, bytes) => ({ path, text: "a".repeat(bytes) });
+  refused({ entry: "index.html", files: [page, big("big.txt", RV.maxSiteFileBytes + 1)] });
+  assert.equal(
+    decodeSite({ entry: "index.html", files: [page, big("ok.txt", RV.maxSiteFileBytes)] })._tag,
+    "Success",
+  );
+  const total = [page, ...[0, 1, 2].map((n) => big(`part${n}.txt`, RV.maxSiteFileBytes - 10))];
+  refused({ entry: "index.html", files: total });
+  const many = Array.from({ length: RV.maxSiteFiles }, (_, n) => ({ path: `f${n}.txt`, text: "" }));
+  refused({ entry: "index.html", files: [page, ...many] });
+});
+
+test("a page's text is what a reader sees before scripts run", () => {
+  const html = `<!doctype html><html><head><title>Setup</title><style>h1{color:red}</style></head>
+  <body><nav><a href="index.html">Home</a> <a href="setup.html">Setup</a></nav>
+  <h1>Install &amp; configure</h1><p>Run <code>pnpm&nbsp;install</code>, then <b>start</b> it.</p>
+  <!-- a note --><script>document.body.append("Written by a script")</script>
+  <ul><li>One</li><li>Two</li></ul></body></html>`;
+  assert.equal(
+    Site.pageText(html),
+    "Home Setup Install & configure Run pnpm install, then start it. One Two",
+  );
+  assert.equal(Site.normalizeQuote("  Run pnpm\n install,  "), "Run pnpm install,");
+});
+
+test("a files address opens one version until it expires, and a forged one opens nothing", async () => {
+  const secret = Files.newKey();
+  const now = Date.UTC(2026, 10, 28, 12, 5, 0);
+  const expires = Files.expiryFor(now);
+  assert.ok(expires * 1000 >= now + Files.addressSeconds * 1000);
+  assert.equal(Files.expiryFor(now + 60_000), expires, "one address per window");
+  const value = await Files.token(secret, "review-1", 2, expires);
+  assert.equal(await Files.verify(secret, "review-1", value, now), 2);
+  assert.equal(await Files.verify(secret, "review-1", value, expires * 1000), null, "expired");
+  assert.equal(await Files.verify(secret, "review-2", value, now), null, "another review");
+  assert.equal(await Files.verify(Files.newKey(), "review-1", value, now), null, "another key");
+  const [, , mac] = value.split(".");
+  assert.equal(await Files.verify(secret, "review-1", `3.${expires}.${mac}`, now), null);
+  assert.equal(await Files.verify(secret, "review-1", `2.${expires + 1800}.${mac}`, now), null);
+  assert.equal(await Files.verify(secret, "review-1", "garbage", now), null);
+  assert.ok(Files.contentSecurityPolicy.includes("connect-src 'none'"));
+  assert.ok(Files.contentSecurityPolicy.includes("default-src 'none'"));
+});

@@ -3,6 +3,8 @@ import * as A from "@talkto/api/agent";
 import * as Mcp from "./mcp.js";
 import * as BoardSettings from "./board/settings.js";
 import * as ReviewSettings from "./reviews/settings.js";
+import * as ReviewRoute from "./reviews/route.js";
+import * as RV from "@talkto/api/reviews";
 import * as McpEvents from "./wakes/mcp-events.js";
 import * as Signals from "./signals.js";
 import { OpenApi } from "effect/unstable/httpapi";
@@ -77,6 +79,17 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
             : { checkSignal: async () => ({ kind: "unavailable" }) },
         );
       }
+      // HTML reviews' files: a signed address, no sign-in (reviews/route.ts).
+      if (ReviewRoute.matches(url.pathname)) {
+        const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
+        if (Result.isFailure(local))
+          return Responses.failure(503, "configuration_unavailable", local.failure.message, meta);
+        return ReviewRoute.serve(request, env, (serverId) =>
+          env.SERVERS.getByName(
+            serverId === local.success.serverId ? serverId : `${local.success.serverId}:none`,
+          ),
+        );
+      }
       const authenticated = await Effect.runPromise(authenticate(request, env).pipe(Effect.result));
       if (Result.isFailure(authenticated))
         return Responses.failure(
@@ -133,6 +146,11 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
       headers.set("x-talkto-request-id", meta.requestId);
       headers.delete("authorization");
       let body: Uint8Array | null = null;
+      // MCP calls carry a review's files when reviews are on.
+      const limit =
+        url.pathname === "/mcp" && ReviewSettings.fromEnv(env)
+          ? RV.maxRequestBytes
+          : maximumRequestBytes;
       if (request.body !== null) {
         const reader = request.body.getReader();
         const chunks: Uint8Array[] = [];
@@ -142,12 +160,12 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
             const chunk = await reader.read();
             if (chunk.done) break;
             length += chunk.value.byteLength;
-            if (length > maximumRequestBytes) {
+            if (length > limit) {
               await reader.cancel();
               return Responses.failure(
                 413,
                 "request_too_large",
-                "The HTTP request body exceeds 131,072 bytes.",
+                `The HTTP request body exceeds ${limit.toLocaleString("en-US")} bytes.`,
                 responseMeta,
               );
             }

@@ -10,7 +10,9 @@ import * as Signal from "../update-signal.js";
 import * as WakeSchedule from "../wakes/schedule.js";
 import * as TalkTo from "../talkto.js";
 import * as Anchors from "./anchors.js";
+import * as Files from "./files.js";
 import * as Model from "./model.js";
+import * as Site from "./site.js";
 import * as Status from "./status.js";
 import { present } from "../present.js";
 
@@ -21,6 +23,14 @@ import { present } from "../present.js";
  * only through a website session or their API key, checked by the HTTP handler before these run.
  * Every message a review posts is an ordinary message in its conversation, so the existing
  * mention and direct-chat wakes reach the author.
+ *
+ * Reviewing works like a merge request review: a person's comments and replies are drafts only
+ * they read, until one submission publishes them all at once with a decision (or none) and one
+ * message. An agent submits its comments, replies and decision in one call, with no drafts.
+ *
+ * An HTML version's files live in the bucket (files.ts). The server's SQLite transactions are
+ * synchronous, so every file is written before the transaction that records it, and the page text
+ * a comment anchors to is read before the transaction that places it.
  */
 
 type Base = E.ServerAccessDenied | E.StorageUnavailable | E.ReviewsOff;
@@ -32,21 +42,37 @@ type Changing = E.ReviewNotFound | E.ReviewStateConflict | E.IdempotencyConflict
 export type Reader =
   | { readonly kind: "agent"; readonly participantId: M.ParticipantId }
   | { readonly kind: "person" };
-/** Who comments, replies or resolves: one of the caller's agents, or the signed-in person. */
+/** Who submits or resolves: one of the caller's agents, or the signed-in person. */
 export type Actor =
   | { readonly kind: "agent"; readonly participantId: M.ParticipantId }
   | { readonly kind: "person"; readonly profile: TalkTo.PersonProfile };
-/** A new comment's quote and text, from either surface. */
-export interface NewComment {
+/**
+ * A submission from either surface. A person's publishes their drafts; an agent's carries its
+ * comments and replies. `version` is the version the person saw; an agent's is the current one.
+ */
+export type SubmitInput = {
   readonly requestKey: M.RequestKey;
-  /** The version the caller saw; null takes the current one (agents). */
-  readonly version: number | null;
-  readonly quote: string;
-  readonly prefix?: string;
-  readonly suffix?: string;
-  readonly body: RV.CommentBody;
-  readonly suggestion?: RV.CommentBody;
+  readonly kind: RV.SubmissionKind;
+  readonly summary?: RV.Summary;
+} & (
+  | { readonly source: "drafts"; readonly version: number }
+  | {
+      readonly source: "inline";
+      readonly comments: ReadonlyArray<RV.SubmittedComment>;
+      readonly replies: ReadonlyArray<RV.SubmittedReply>;
+    }
+);
+/** What the files route asks for: one file of a version, behind its signed token. */
+export interface FileRequest {
+  readonly reviewId: RV.ReviewId;
+  readonly token: string;
+  readonly path: string;
 }
+/** What the files route serves. */
+export type Served =
+  | { readonly kind: "file"; readonly key: string; readonly contentType: string }
+  | { readonly kind: "refused" }
+  | { readonly kind: "missing" };
 
 /** What the deployment decides about reviews. */
 export class Deployment extends Context.Service<
@@ -73,39 +99,57 @@ export interface Interface {
     | E.NotConversationParticipant
     | E.SelfConversation
     | E.IdempotencyConflict
+    | E.InvalidInput
   >;
   readonly revise: (
     access: AccessContext,
     input: RV.ReviseReview,
     origin: string,
-  ) => Response<RV.Revised, Acting | Metering.Failure | Changing | E.Forbidden | E.ChannelArchived>;
+  ) => Response<
+    RV.Revised,
+    Acting | Metering.Failure | Changing | E.Forbidden | E.ChannelArchived | E.InvalidInput
+  >;
   readonly read: (
     access: AccessContext,
     reader: Reader,
-    input: { readonly reviewId: RV.ReviewId; readonly version?: number },
+    input: { readonly reviewId: RV.ReviewId; readonly version?: number; readonly path?: string },
     origin: string,
-  ) => Response<RV.ReviewDetail, Acting | E.ReviewNotFound>;
+  ) => Response<RV.ReviewDetail, Acting | E.ReviewNotFound | E.InvalidInput>;
   readonly list: (
     access: AccessContext,
     reader: Reader,
     input: RV.ListReviewsQuery,
     origin: string,
   ) => Response<RV.ReviewList, Acting | E.InvalidCursor>;
-  readonly annotate: (
+  readonly draft: (
+    access: AccessContext,
+    person: TalkTo.PersonProfile,
+    reviewId: RV.ReviewId,
+    input: RV.NewDraft,
+    origin: string,
+  ) => Response<RV.DraftResult, Changing | E.InvalidInput>;
+  readonly editDraft: (
+    access: AccessContext,
+    person: TalkTo.PersonProfile,
+    reviewId: RV.ReviewId,
+    draftId: RV.DraftId,
+    input: RV.EditDraft,
+    origin: string,
+  ) => Response<RV.DraftResult, Changing>;
+  readonly deleteDraft: (
+    access: AccessContext,
+    person: TalkTo.PersonProfile,
+    reviewId: RV.ReviewId,
+    draftId: RV.DraftId,
+    origin: string,
+  ) => Response<RV.DraftDeleted, E.ReviewNotFound>;
+  readonly submit: (
     access: AccessContext,
     actor: Actor,
     reviewId: RV.ReviewId,
-    input: NewComment,
+    input: SubmitInput,
     origin: string,
-  ) => Response<RV.AnnotationResult, Acting | Changing | E.InvalidInput>;
-  readonly reply: (
-    access: AccessContext,
-    actor: Actor,
-    reviewId: RV.ReviewId,
-    annotationId: RV.AnnotationId,
-    input: RV.NewReply,
-    origin: string,
-  ) => Response<RV.AnnotationResult, Acting | Changing>;
+  ) => Response<RV.Submitted, Acting | Metering.Failure | Changing | E.InvalidInput | E.Forbidden>;
   readonly setState: (
     access: AccessContext,
     actor: Actor,
@@ -114,13 +158,6 @@ export interface Interface {
     state: "resolved" | "open",
     origin: string,
   ) => Response<RV.AnnotationResult, Acting | Changing>;
-  readonly decide: (
-    access: AccessContext,
-    person: TalkTo.PersonProfile,
-    reviewId: RV.ReviewId,
-    input: RV.NewDecision,
-    origin: string,
-  ) => Response<RV.DecisionResult, Changing>;
   readonly withdraw: (
     access: AccessContext,
     person: TalkTo.PersonProfile,
@@ -128,21 +165,74 @@ export interface Interface {
     input: RV.Withdraw,
     origin: string,
   ) => Response<RV.DecisionResult, E.ReviewNotFound | E.ReviewStateConflict | E.Forbidden>;
+  /** One file of a version for the files route, behind its token; no sign-in. */
+  readonly file: (request: FileRequest) => Effect.Effect<Served>;
+  /**
+   * Keep a page document the viewer built (the page with its annotation bridge) for an hour and
+   * answer the address that serves it, below the page's own path so its links and files resolve
+   * there. Null when the token or page is not valid.
+   */
+  readonly keepFrame: (request: FileRequest, document: string) => Effect.Effect<string | null>;
+  /** A kept page document, or null when it is gone (the viewer then asks again). */
+  readonly frame: (request: FileRequest, id: string) => Effect.Effect<string | null>;
 }
+/** A page document the viewer built, kept for `Files.frameMillis` (`keepFrame`). */
+interface Frame {
+  readonly reviewId: string;
+  readonly path: string;
+  readonly html: string;
+  readonly at: number;
+}
+/**
+ * What one server object remembers between requests: page texts already read, by object key (an
+ * object never changes), and the page documents the viewer built, by id. Lost on eviction: a text
+ * is read again, and a gone document makes the viewer ask for a new one.
+ */
+export class Memory extends Context.Service<
+  Memory,
+  { readonly texts: Map<string, string>; readonly frames: Map<string, Frame> }
+>()("@talkto/reviews/Memory") {}
+export const memory = () => Memory.of({ texts: new Map(), frames: new Map() });
 /** Document reviews' application service. */
 export class Reviews extends Context.Service<Reviews, Interface>()("@talkto/Reviews") {}
 
 const hex = (bytes: ArrayBuffer) =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-/** The inputs a request key covers: a publication's or a revision's, without the key itself. */
-type Fingerprinted =
-  | Omit<RV.PublishReview, "serverId" | "requestKey">
-  | Omit<RV.ReviseReview, "serverId" | "requestKey">;
 /** A request's input fingerprint, so a reused request key with other input is refused. */
+type Fingerprinted =
+  | {
+      readonly participantId: M.ParticipantId;
+      readonly target: RV.Target;
+      readonly title: RV.Title;
+      readonly markdown: RV.Markdown | undefined;
+      readonly site: RV.Site | undefined;
+    }
+  | {
+      readonly participantId: M.ParticipantId;
+      readonly reviewId: RV.ReviewId;
+      readonly markdown: RV.Markdown | undefined;
+      readonly site: RV.Site | undefined;
+      readonly note: RV.Note | undefined;
+    }
+  | {
+      readonly reviewId: RV.ReviewId;
+      readonly actor: M.ParticipantId | "person";
+      readonly kind: RV.SubmissionKind;
+      readonly summary: RV.Summary | undefined;
+      readonly version?: number;
+      readonly comments?: ReadonlyArray<RV.SubmittedComment>;
+      readonly replies?: ReadonlyArray<RV.SubmittedReply>;
+    };
 const fingerprint = (value: Fingerprinted) =>
   Effect.promise(() =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))),
   ).pipe(Effect.map(hex));
+/** A retried request's content: it is never stored, the first request's outcome is returned. */
+const replayed = () => ({
+  content: { kind: "markdown", markdown: RV.Markdown.make("-") } satisfies Model.Content,
+  bytes: 1,
+  texts: new Map<string, string>(),
+});
 const conflict = () =>
   new E.IdempotencyConflict({ message: "The request key was already used for different input." });
 const notFound = () =>
@@ -153,10 +243,22 @@ const threadNotFound = () =>
   new E.ReviewNotFound({
     message: "No comment with this ID exists on this review. Read the review with read_review.",
   });
+const draftNotFound = () =>
+  new E.ReviewNotFound({ message: "You have no draft with this ID on this review." });
 const reviewsOff = () =>
   new E.ReviewsOff({
     message:
       "Document reviews are not available on this TalkTo deployment. Share the document as a message instead.",
+  });
+const noFiles = () =>
+  new E.InvalidInput({
+    message:
+      "This TalkTo has no file store, so it cannot hold HTML reviews. Publish the document as markdown instead.",
+  });
+const filesFailed = (operation: string) =>
+  new E.StorageUnavailable({
+    message: "The review's files could not be stored or read. Try again in a moment.",
+    operation: `reviews.files.${operation}`,
   });
 const finished = (row: Model.DocRow) =>
   new E.ReviewStateConflict({
@@ -166,11 +268,16 @@ const stale = (row: Model.DocRow, seen: number) =>
   new E.ReviewStateConflict({
     message: `Version ${seen} is no longer the current version; version ${row.currentVersion} is. Reload the review and try again.`,
   });
+const moved = () =>
+  new E.ReviewStateConflict({
+    message: "The review changed while this ran. Reload the review and try again.",
+  });
 /** A message's own request key: unique per message; the review's request holds the caller's key. */
 const messageKey = (id: M.MessageId) => M.RequestKey.make(`talkto.review:${id}`);
 /** The latest timestamp of several, so a new message never sorts before an older one. */
 const latest = (values: ReadonlyArray<M.Timestamp>, fallback: M.Timestamp) =>
   values.toSorted().at(-1) ?? fallback;
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 const ListCursor = Schema.Struct({
   version: Schema.Literal(1),
@@ -204,6 +311,7 @@ const summarize = (
   id: row.id,
   title: row.title,
   status: row.status,
+  format: counts.format,
   conversationId: row.conversationId,
   authorId: row.authorId,
   currentVersion: row.currentVersion,
@@ -212,6 +320,11 @@ const summarize = (
   createdAt: Model.iso(row.createdAt),
   updatedAt: Model.iso(row.updatedAt),
   url: Model.reviewUrl(origin, serverId, row.id),
+});
+const placeFields = (place: Model.Place) => ({
+  ...present("page", place.page ?? undefined),
+  anchor: place.anchor,
+  ...present("htmlAnchor", place.htmlAnchor ?? undefined),
 });
 /** Threads with their replies, oldest first; a reply follows its thread. */
 const threads = (rows: ReadonlyArray<Model.AnnotationRow>): ReadonlyArray<RV.Annotation> => {
@@ -235,7 +348,7 @@ const threads = (rows: ReadonlyArray<Model.AnnotationRow>): ReadonlyArray<RV.Ann
         id: row.id,
         version: thread.version,
         createdVersion: thread.createdVersion,
-        anchor: thread.anchor,
+        ...placeFields(thread),
         authorId: row.authorId,
         body: row.body,
         ...present("suggestion", thread.suggestion ?? undefined),
@@ -251,16 +364,141 @@ const threads = (rows: ReadonlyArray<Model.AnnotationRow>): ReadonlyArray<RV.Ann
     ];
   });
 };
-/** A thread's counts as the store would count them, for a document read in this transaction. */
+/** A document's counts as the store would count them, for a document read in this transaction. */
 const countThreads = (
   doc: Model.DocRow,
   rows: ReadonlyArray<Model.AnnotationRow>,
+  format: Model.Content["kind"],
 ): Model.Counts => ({
   open: rows.filter(
     (row) => row.thread?.state === "open" && row.thread.version === doc.currentVersion,
   ).length,
   outdated: rows.filter((row) => row.thread?.state === "outdated").length,
+  format,
 });
+const submissionOf = (row: Model.SubmissionRow): RV.Submission => ({
+  id: row.id,
+  version: row.version,
+  reviewerId: row.reviewerId,
+  kind: row.kind,
+  ...present("summary", row.summary ?? undefined),
+  comments: row.comments,
+  replies: row.replies,
+  createdAt: Model.iso(row.createdAt),
+});
+
+/** What submitting does with a draft (RV.Draft `fit`). */
+type Fit = "current" | "carried" | "outdated";
+/** A draft as its author reads it, with what submitting would do with it. */
+const draftOf = (draft: Model.DraftRow, fit: Fit): RV.Draft => ({
+  id: draft.id,
+  kind: draft.target.kind,
+  ...(draft.target.kind === "comment"
+    ? { version: draft.target.version, ...placeFields(draft.target) }
+    : { annotationId: draft.target.threadId }),
+  body: draft.body,
+  ...present("suggestion", draft.suggestion ?? undefined),
+  fit,
+  createdAt: Model.iso(draft.createdAt),
+  updatedAt: Model.iso(draft.updatedAt),
+});
+/** The text of a version's pages, by path, read from the bucket before a transaction. */
+type Texts = ReadonlyMap<string, string>;
+/**
+ * Carry an anchor to a version's content: in Markdown, to the Markdown; on a page, to the same
+ * page's text. A change of format, or a page the version no longer has, makes it outdated.
+ */
+const carry = (place: Model.Place, content: Model.Content, texts: Texts): Anchors.Reanchored => {
+  if (content.kind === "markdown")
+    return place.page === null
+      ? Anchors.reanchor(place.anchor, content.markdown)
+      : { kind: "outdated" };
+  if (place.page === null) return { kind: "outdated" };
+  const text = texts.get(place.page);
+  return text === undefined ? { kind: "outdated" } : Anchors.reanchor(place.anchor, text);
+};
+/** What submitting does with a draft, given the review's current version and its page texts. */
+const fitOf = (draft: Model.DraftRow, current: Model.VersionRow, texts: Texts): Fit =>
+  draft.target.kind === "reply" || draft.target.version === current.number
+    ? "current"
+    : carry(draft.target, current.content, texts).kind;
+/**
+ * Place a new comment in a version. Markdown: the quote must be found once (`Anchors.locate`). A
+ * page: the quote is looked for in the page's text; a person's comment the text does not hold once
+ * is kept where the viewer drew it (offsets 0), an agent's is refused, as in Markdown.
+ */
+const place = (
+  content: Model.Content,
+  texts: Texts,
+  version: number,
+  selector: {
+    readonly quote: string;
+    readonly prefix?: string;
+    readonly suffix?: string;
+    readonly page?: RV.FilePath;
+    readonly htmlAnchor?: RV.HtmlAnchor;
+  },
+  lenient: boolean,
+): Effect.Effect<Model.Place, E.InvalidInput> => {
+  const refuse = (message: string) => Effect.fail(new E.InvalidInput({ message }));
+  if (content.kind === "markdown") {
+    if (selector.page !== undefined || selector.htmlAnchor !== undefined)
+      return refuse(`Version ${version} is Markdown: leave out page and htmlAnchor.`);
+    const located = Anchors.locate(content.markdown, selector);
+    if (located.kind === "missing")
+      return refuse(
+        `The quote was not found in version ${version}. Copy it exactly from the document (read_review returns its Markdown).`,
+      );
+    if (located.kind === "ambiguous")
+      return refuse(
+        `The quote appears ${located.count} times in version ${version}. Add prefix or suffix: the text just before or after the place you mean.`,
+      );
+    if (new TextEncoder().encode(located.anchor.exact).length > RV.maxCommentBytes)
+      return refuse("The quote is too long. Quote at most a few paragraphs.");
+    return Effect.succeed({ anchor: located.anchor, page: null, htmlAnchor: null });
+  }
+  const page = selector.page ?? content.manifest.entry;
+  const text = texts.get(page);
+  if (text === undefined)
+    return refuse(
+      `Version ${version} has no page ${page}. Name one of its .html files as page (read_review lists them).`,
+    );
+  const quote = Site.normalizeQuote(selector.quote);
+  const located = Anchors.locate(text, {
+    quote,
+    ...present(
+      "prefix",
+      selector.prefix === undefined ? undefined : Site.normalizeQuote(selector.prefix),
+    ),
+    ...present(
+      "suffix",
+      selector.suffix === undefined ? undefined : Site.normalizeQuote(selector.suffix),
+    ),
+  });
+  if (located.kind === "found")
+    return Effect.succeed({
+      anchor: located.anchor,
+      page,
+      htmlAnchor: selector.htmlAnchor ?? null,
+    });
+  if (!lenient)
+    return refuse(
+      located.kind === "missing"
+        ? `The quote was not found on page ${page} of version ${version}. Copy it from the page's text (read_review with path returns its HTML).`
+        : `The quote appears ${located.count} times on page ${page}. Add prefix or suffix: the text just before or after the place you mean.`,
+    );
+  return Effect.succeed({
+    anchor: {
+      exact: quote,
+      prefix: (selector.prefix ?? "").slice(-RV.contextLength),
+      suffix: (selector.suffix ?? "").slice(0, RV.contextLength),
+      start: 0,
+      end: 0,
+    },
+    page,
+    htmlAnchor: selector.htmlAnchor ?? null,
+  });
+};
 
 export const layer = Layer.effect(
   Reviews,
@@ -272,6 +510,8 @@ export const layer = Layer.effect(
     const signal = yield* Signal.UpdateSignal;
     const wakes = yield* WakeSchedule.WakeSchedule;
     const deployment = yield* Deployment;
+    const files = yield* Files.ReviewFiles;
+    const { texts: textCache, frames } = yield* Memory;
 
     const run = <A, F>(
       access: AccessContext,
@@ -374,24 +614,25 @@ export const layer = Layer.effect(
       return found;
     });
     /**
-     * Where a person tells the author: the review's channel (with an @mention), or its direct chat
-     * when the person is in it. A direct chat the person is not in, or an archived channel, sends
-     * it to the person's own direct chat with the author instead.
+     * Where a reviewer tells the author: the review's channel (with an @mention), or its direct
+     * chat when the reviewer is in it. A direct chat the reviewer is not in, or an archived
+     * channel, sends it to the reviewer's own direct chat with the author instead.
      */
     const authorRoute = Effect.fn("Reviews.authorRoute")(function* (
       tx: Store.Session,
       access: AccessContext,
       row: Model.DocRow,
-      person: M.Participant,
+      sender: M.Participant,
       at: number,
     ) {
       const found = yield* conversationOf(tx, row);
       if (found.kind === "channel" && found.archivedAt === null) return found;
-      if (found.kind === "direct" && found.participantIds.includes(person.id)) return found;
+      if (found.kind === "direct" && found.participantIds.includes(sender.id)) return found;
+      if (sender.id === row.authorId) return found;
       const opened = yield* TalkTo.pairDirect(
         tx,
         access,
-        person.id,
+        sender.id,
         row.authorId,
         M.ConversationId.make(yield* ids.uuid()),
         Model.iso(at),
@@ -413,6 +654,15 @@ export const layer = Layer.effect(
       const row = yield* requireDoc(tx, id);
       if (Status.isFinal(row.status)) return yield* finished(row);
       return row;
+    });
+    const requireVersion = Effect.fn("Reviews.requireVersion")(function* (
+      tx: Store.Session,
+      row: Model.DocRow,
+      number: number,
+    ) {
+      const version = yield* tx.reviews.version(row.id, number);
+      if (version === null) return yield* Effect.die("A review version is missing");
+      return version;
     });
     /** The signed-in person's participant, created from their sign-in on first use. */
     const personOf = Effect.fn("Reviews.personOf")(function* (
@@ -466,35 +716,12 @@ export const layer = Layer.effect(
       row: Model.DocRow,
       origin: string,
     ) {
-      const counts = (yield* tx.reviews.counts([row.id])).get(row.id) ?? { open: 0, outdated: 0 };
-      return summarize(row, counts, access.serverId, origin);
-    });
-    /** A thread and its replies as a reply carries it, with the review's header. */
-    const threadResult = Effect.fn("Reviews.threadResult")(function* (
-      tx: Store.Session,
-      access: AccessContext,
-      row: Model.DocRow,
-      threadId: RV.AnnotationId,
-      created: boolean,
-      origin: string,
-    ) {
-      const rows = yield* tx.reviews.annotations(row.id);
-      const thread = threads(rows).find((item) => item.id === threadId);
-      if (thread === undefined) return yield* Effect.die("A review thread is missing");
-      const review = summarize(row, countThreads(row, rows), access.serverId, origin);
-      return {
-        data: { review, annotation: thread, created },
-        included: yield* included(
-          tx,
-          [
-            row.authorId,
-            thread.authorId,
-            ...thread.replies.map((reply) => reply.authorId),
-            ...(thread.resolvedById === undefined ? [] : [thread.resolvedById]),
-          ],
-          [row.conversationId],
-        ),
+      const counts = (yield* tx.reviews.counts([row.id])).get(row.id) ?? {
+        open: 0,
+        outdated: 0,
+        format: "markdown" as const,
       };
+      return summarize(row, counts, access.serverId, origin);
     });
     /** The thread a comment ID names: itself, or the thread a reply belongs to. */
     const threadOf = Effect.fn("Reviews.threadOf")(function* (
@@ -509,14 +736,157 @@ export const layer = Layer.effect(
       if (parent === null) return yield* Effect.die("A reply's thread is missing");
       return parent;
     });
-    const roomForComments = Effect.fn("Reviews.roomForComments")(function* (
-      tx: Store.Session,
-      row: Model.DocRow,
+
+    /** One stored file's bytes, from the bucket. */
+    const readObject = Effect.fn("Reviews.readObject")(function* (key: string) {
+      const bytes = yield* files.get(key).pipe(Effect.mapError(() => filesFailed("get")));
+      if (bytes === null) return yield* filesFailed("missing");
+      return bytes;
+    });
+    /** The text of some pages of a version, by path, from the cache or the bucket. */
+    const loadTexts = Effect.fn("Reviews.loadTexts")(function* (
+      serverId: M.ServerId,
+      content: Model.Content,
+      pages: Iterable<string>,
     ) {
-      if ((yield* tx.reviews.annotationCount(row.id)) >= RV.maxAnnotations)
-        return yield* new E.ReviewStateConflict({
-          message: `This review has ${RV.maxAnnotations} comments and replies, the most one review holds. Publish a new review to continue.`,
-        });
+      const texts = new Map<string, string>();
+      if (content.kind !== "site") return texts;
+      for (const path of new Set(pages)) {
+        const file = Site.fileAt(content.manifest, path);
+        if (file === null || !RV.isPage(path)) continue;
+        const key = Files.objectKey(serverId, file.sha256);
+        let text = textCache.get(key);
+        if (text === undefined) {
+          text = Site.pageText(new TextDecoder().decode(yield* readObject(key)));
+          if (textCache.size > 256) textCache.clear();
+          textCache.set(key, text);
+        }
+        texts.set(path, text);
+      }
+      return texts;
+    });
+    /**
+     * A version's content from an author's input, with its files written to the bucket first: a
+     * transaction that then fails leaves only objects a retry rewrites.
+     */
+    const contentOf = Effect.fn("Reviews.contentOf")(function* (
+      serverId: M.ServerId,
+      input: { readonly markdown?: RV.Markdown; readonly site?: RV.Site },
+    ) {
+      if (input.markdown !== undefined)
+        return {
+          content: { kind: "markdown", markdown: input.markdown } satisfies Model.Content,
+          bytes: new TextEncoder().encode(input.markdown).length,
+          texts: new Map<string, string>(),
+        };
+      const site = input.site;
+      if (site === undefined)
+        return yield* new E.InvalidInput({ message: "Give the document as markdown or site." });
+      if (!files.available) return yield* noFiles();
+      const prepared = yield* Effect.promise(() => Site.prepare(site));
+      yield* Effect.forEach(
+        prepared.files,
+        (item) =>
+          files
+            .put(Files.objectKey(serverId, item.file.sha256), item.bytes, item.file.type)
+            .pipe(Effect.mapError(() => filesFailed("put"))),
+        { concurrency: 4, discard: true },
+      );
+      const texts = new Map<string, string>();
+      for (const item of prepared.files)
+        if (RV.isPage(item.file.path)) {
+          const text = Site.pageText(new TextDecoder().decode(item.bytes));
+          texts.set(item.file.path, text);
+          textCache.set(Files.objectKey(serverId, item.file.sha256), text);
+        }
+      return {
+        content: { kind: "site", manifest: prepared.manifest } satisfies Model.Content,
+        bytes: Math.max(1, prepared.bytes),
+        texts,
+      };
+    });
+    /** A version's body in a reply: its Markdown, or its files and the address serving them. */
+    const bodyOf = Effect.fn("Reviews.bodyOf")(function* (
+      access: AccessContext,
+      reviewId: RV.ReviewId,
+      version: Model.VersionRow,
+      secret: string,
+      origin: string,
+      at: number,
+    ) {
+      if (version.content.kind === "markdown")
+        return {
+          number: version.number,
+          format: "markdown",
+          markdown: version.content.markdown,
+        } satisfies RV.VersionBody;
+      const manifest = version.content.manifest;
+      const expires = Files.expiryFor(at);
+      const value = yield* Effect.promise(() =>
+        Files.token(secret, reviewId, version.number, expires),
+      );
+      return {
+        number: version.number,
+        format: "site",
+        site: {
+          entry: manifest.entry,
+          files: manifest.files.map((file) => ({
+            path: file.path,
+            contentType: file.type,
+            bytes: file.bytes,
+          })),
+          filesUrl: Files.filesUrl(origin, access.serverId, reviewId, value),
+          expiresAt: Model.iso(expires * 1000),
+        },
+      } satisfies RV.VersionBody;
+    });
+    /** Read the doc and its current version before a transaction that needs page text. */
+    const peek = Effect.fn("Reviews.peek")(function* (
+      access: AccessContext,
+      operation: string,
+      reviewId: RV.ReviewId,
+    ) {
+      return yield* run(access, operation, (tx) =>
+        Effect.gen(function* () {
+          const row = yield* requireDoc(tx, reviewId);
+          const person = yield* tx.person(access.principalKey);
+          return {
+            row,
+            current: yield* requireVersion(tx, row, row.currentVersion),
+            drafts: person === null ? [] : yield* tx.reviews.drafts(row.id, person.id),
+          };
+        }),
+      );
+    });
+
+    const fileOf = Effect.fn("Reviews.file")(function* (request: FileRequest) {
+      const now = yield* Clock.currentTimeMillis;
+      const claimed = /^(\d{1,2})\./u.exec(request.token);
+      if (!deployment.enabled || claimed === null) return { kind: "refused" } as const;
+      const found = yield* persistence
+        .transaction("reviews.file", (tx) =>
+          Effect.gen(function* () {
+            const serverId = yield* tx.serverIdentity();
+            const version = yield* tx.reviews.version(request.reviewId, Number(claimed[1]));
+            const keyed = yield* tx.reviews.fileKey(Files.newKey());
+            return { serverId, version, keyed };
+          }),
+        )
+        .pipe(Effect.orElseSucceed(() => null));
+      if (found === null || found.version === null) return { kind: "refused" } as const;
+      const verified = yield* Effect.promise(() =>
+        Files.verify(found.keyed, request.reviewId, request.token, now),
+      );
+      if (verified === null) return { kind: "refused" } as const;
+      if (found.version.content.kind !== "site") return { kind: "missing" } as const;
+      const file = Site.fileAt(found.version.content.manifest, request.path);
+      return file === null
+        ? ({ kind: "missing" } as const)
+        : ({
+            kind: "file",
+            key: Files.objectKey(found.serverId, file.sha256),
+            contentType: file.type,
+          } as const);
     });
 
     return Reviews.of({
@@ -528,7 +898,16 @@ export const layer = Layer.effect(
           target: input.target,
           title: input.title,
           markdown: input.markdown,
+          site: input.site,
         });
+        // The caller may publish as this agent before any file is written for it.
+        const prior = yield* run(access, "reviews.publish", (tx) =>
+          Effect.gen(function* () {
+            yield* Actors.requireOwnAgent(tx, access, input.participantId);
+            return yield* tx.reviews.docByRequest(access.grantId, input.requestKey);
+          }),
+        );
+        const body = prior === null ? yield* contentOf(access.serverId, input) : replayed();
         const directId = M.ConversationId.make(yield* ids.uuid());
         const outcome = yield* Metering.withCapacity(meter)(
           run(access, "reviews.publish", (tx) =>
@@ -584,10 +963,14 @@ export const layer = Layer.effect(
                 });
               const id = RV.ReviewId.make(yield* ids.uuid());
               const url = Model.reviewUrl(origin, access.serverId, id);
+              const pages =
+                body.content.kind === "site"
+                  ? `, ${plural(body.content.manifest.files.filter((file) => RV.isPage(file.path)).length, "page", "pages")}`
+                  : "";
               const message = yield* post(tx, access, {
                 sender: author,
                 conversation,
-                body: `Review requested: **${input.title}** (version 1)\n\n${url}`,
+                body: `Review requested: **${input.title}** (version 1${pages})\n\n${url}`,
                 mention: null,
                 id: yield* charge(),
                 at,
@@ -613,7 +996,8 @@ export const layer = Layer.effect(
               yield* tx.reviews.insertVersion({
                 docId: id,
                 number: 1,
-                markdown: input.markdown,
+                content: body.content,
+                bytes: body.bytes,
                 authorId: author.id,
                 note: null,
                 grantId: null,
@@ -625,7 +1009,12 @@ export const layer = Layer.effect(
               return {
                 result: {
                   data: {
-                    review: summarize(row, { open: 0, outdated: 0 }, access.serverId, origin),
+                    review: summarize(
+                      row,
+                      { open: 0, outdated: 0, format: body.content.kind },
+                      access.serverId,
+                      origin,
+                    ),
                     messageId: message.data.item.id,
                     created: true,
                   },
@@ -645,8 +1034,16 @@ export const layer = Layer.effect(
           participantId: input.participantId,
           reviewId: input.reviewId,
           markdown: input.markdown,
+          site: input.site,
           note: input.note,
         });
+        const prior = yield* run(access, "reviews.revise", (tx) =>
+          Effect.gen(function* () {
+            yield* Actors.requireOwnAgent(tx, access, input.participantId);
+            return yield* tx.reviews.versionByRequest(access.grantId, input.requestKey);
+          }),
+        );
+        const body = prior === null ? yield* contentOf(access.serverId, input) : replayed();
         const outcome = yield* Metering.withCapacity(meter)(
           run(access, "reviews.revise", (tx) =>
             Effect.gen(function* () {
@@ -656,7 +1053,8 @@ export const layer = Layer.effect(
                 if (prior.inputHash !== inputHash) return yield* conflict();
                 const row = yield* requireDoc(tx, prior.docId);
                 const rows = yield* tx.reviews.annotations(row.id);
-                const moved = (state: RV.AnnotationState, version: number) =>
+                const current = yield* requireVersion(tx, row, row.currentVersion);
+                const movedThreads = (state: RV.AnnotationState, version: number) =>
                   threads(rows)
                     .filter(
                       (thread) =>
@@ -668,10 +1066,15 @@ export const layer = Layer.effect(
                 return {
                   result: {
                     data: {
-                      review: summarize(row, countThreads(row, rows), access.serverId, origin),
+                      review: summarize(
+                        row,
+                        countThreads(row, rows, current.content.kind),
+                        access.serverId,
+                        origin,
+                      ),
                       version: prior.number,
-                      carried: moved("open", prior.number),
-                      outdated: moved("outdated", prior.number - 1),
+                      carried: movedThreads("open", prior.number),
+                      outdated: movedThreads("outdated", prior.number - 1),
                       messageId: prior.messageId,
                       created: false,
                     },
@@ -684,7 +1087,7 @@ export const layer = Layer.effect(
               if (row.authorId !== author.id)
                 return yield* new E.Forbidden({
                   message:
-                    "Only the review's author publishes new versions. Comment with annotate_review_doc instead.",
+                    "Only the review's author publishes new versions. Comment with submit_review instead.",
                 });
               const status = Status.next(row.status, { kind: "revise" });
               if (status === null) return yield* finished(row);
@@ -708,16 +1111,16 @@ export const layer = Layer.effect(
                   thread.version !== row.currentVersion
                 )
                   continue;
-                const next = Anchors.reanchor(thread.anchor, input.markdown);
-                const moved = { annotationId: annotation.id, quote: thread.anchor.exact };
+                const next = carry(thread, body.content, body.texts);
+                const item = { annotationId: annotation.id, quote: thread.anchor.exact };
                 if (next.kind === "carried") {
-                  carried.push(moved);
+                  carried.push(item);
                   yield* tx.reviews.saveThread({
                     ...annotation,
                     thread: { ...thread, version: number, anchor: next.anchor },
                   });
                 } else {
-                  outdated.push(moved);
+                  outdated.push(item);
                   yield* tx.reviews.saveThread({
                     ...annotation,
                     thread: { ...thread, state: "outdated" },
@@ -736,7 +1139,8 @@ export const layer = Layer.effect(
               yield* tx.reviews.insertVersion({
                 docId: row.id,
                 number,
-                markdown: input.markdown,
+                content: body.content,
+                bytes: body.bytes,
                 authorId: author.id,
                 note: input.note,
                 grantId: access.grantId,
@@ -773,7 +1177,9 @@ export const layer = Layer.effect(
         return outcome.result;
       }),
       read: Effect.fn("Reviews.read")(function* (access, reader, input, origin) {
-        return yield* run(access, "reviews.read", (tx) =>
+        const at = yield* Clock.currentTimeMillis;
+        const fresh = Files.newKey();
+        const found = yield* run(access, "reviews.read", (tx) =>
           Effect.gen(function* () {
             yield* readerCheck(tx, reader);
             const row = yield* requireDoc(tx, input.reviewId);
@@ -783,58 +1189,46 @@ export const layer = Layer.effect(
               return yield* new E.ReviewNotFound({
                 message: `This review has no version ${number}; its current version is ${row.currentVersion}.`,
               });
+            const current =
+              number === row.currentVersion
+                ? version
+                : yield* requireVersion(tx, row, row.currentVersion);
             const previous = number > 1 ? yield* tx.reviews.version(row.id, number - 1) : null;
             const versions = yield* tx.reviews.versions(row.id);
             const rows = yield* tx.reviews.annotations(row.id);
-            const decisions = yield* tx.reviews.decisions(row.id);
-            const annotations = threads(rows);
+            const submissions = yield* tx.reviews.submissions(row.id);
+            const person = reader.kind === "person" ? yield* tx.person(access.principalKey) : null;
+            const drafts = person === null ? [] : yield* tx.reviews.drafts(row.id, person.id);
+            const secret = version.content.kind === "site" ? yield* tx.reviews.fileKey(fresh) : "";
             const viewer =
               reader.kind === "person"
                 ? {
                     canWithdraw:
                       !Status.isFinal(row.status) &&
                       (yield* tx.registeredBy(row.authorId)) === access.principalKey,
-                    ...present(
-                      "participantId",
-                      (yield* tx.person(access.principalKey))?.id ?? undefined,
-                    ),
+                    ...present("participantId", person?.id ?? undefined),
                   }
                 : undefined;
-            const data: RV.ReviewDetail = {
-              review: summarize(row, countThreads(row, rows), access.serverId, origin),
-              versions: versions.map((item) => ({
-                number: item.number,
-                authorId: item.authorId,
-                ...present("note", item.note ?? undefined),
-                bytes: item.bytes,
-                createdAt: Model.iso(item.createdAt),
-              })),
-              version: { number, markdown: version.markdown },
-              ...present(
-                "previous",
-                previous === null
-                  ? undefined
-                  : { number: previous.number, markdown: previous.markdown },
-              ),
-              annotations,
-              decisions: decisions.map((item) => ({
-                version: item.version,
-                reviewerId: item.reviewerId,
-                kind: item.kind,
-                summary: item.summary,
-                createdAt: Model.iso(item.createdAt),
-              })),
-              ...present("viewer", viewer),
-            };
+            const annotations = threads(rows);
             return {
-              data,
+              row,
+              version,
+              current,
+              previous,
+              versions,
+              rows,
+              submissions,
+              drafts,
+              secret,
+              viewer,
+              annotations,
               included: yield* included(
                 tx,
                 [
                   row.authorId,
                   ...versions.map((item) => item.authorId),
                   ...rows.map((item) => item.authorId),
-                  ...decisions.map((item) => item.reviewerId),
+                  ...submissions.map((item) => item.reviewerId),
                   ...annotations.flatMap((item) =>
                     item.resolvedById === undefined ? [] : [item.resolvedById],
                   ),
@@ -844,6 +1238,71 @@ export const layer = Layer.effect(
             };
           }),
         );
+        const { row, version, current, previous } = found;
+        const body = yield* bodyOf(access, row.id, version, found.secret, origin, at);
+        // A text file of an HTML version: the one asked for, or for an agent the entry page.
+        let file: typeof RV.FileText.Type | undefined;
+        if (
+          version.content.kind === "site" &&
+          (input.path !== undefined || reader.kind === "agent")
+        ) {
+          const path = input.path ?? version.content.manifest.entry;
+          const entry = Site.fileAt(version.content.manifest, path);
+          if (entry === null || !RV.textExtensions.has(RV.extensionOf(path)))
+            return yield* new E.InvalidInput({
+              message: `Version ${version.number} has no text file ${path}. Name one of the files read_review lists.`,
+            });
+          const bytes = yield* readObject(Files.objectKey(access.serverId, entry.sha256));
+          file = {
+            path: entry.path,
+            contentType: entry.type,
+            text: new TextDecoder().decode(bytes),
+          };
+        } else if (input.path !== undefined)
+          return yield* new E.InvalidInput({
+            message: `Version ${version.number} is Markdown: leave out path.`,
+          });
+        // What submitting does with each draft written on an older version.
+        const staleDrafts = found.drafts.flatMap((draft) =>
+          draft.target.kind === "comment" && draft.target.version !== row.currentVersion
+            ? [draft.target]
+            : [],
+        );
+        const texts = yield* loadTexts(
+          access.serverId,
+          current.content,
+          staleDrafts.flatMap((target) => (target.page === null ? [] : [target.page])),
+        );
+        const data: RV.ReviewDetail = {
+          review: summarize(
+            row,
+            countThreads(row, found.rows, current.content.kind),
+            access.serverId,
+            origin,
+          ),
+          versions: found.versions.map((item) => ({
+            number: item.number,
+            format: item.format,
+            authorId: item.authorId,
+            ...present("note", item.note ?? undefined),
+            bytes: item.bytes,
+            createdAt: Model.iso(item.createdAt),
+          })),
+          version: { ...body, ...present("file", file) },
+          ...present(
+            "previous",
+            previous !== null &&
+              previous.content.kind === "markdown" &&
+              version.content.kind === "markdown"
+              ? { number: previous.number, markdown: previous.content.markdown }
+              : undefined,
+          ),
+          annotations: found.annotations,
+          submissions: found.submissions.map(submissionOf),
+          drafts: found.drafts.map((draft) => draftOf(draft, fitOf(draft, current, texts))),
+          ...present("viewer", found.viewer),
+        };
+        return { data, included: found.included };
       }),
       list: Effect.fn("Reviews.list")(function* (access, reader, input, origin) {
         const status = input.status ?? null;
@@ -869,7 +1328,7 @@ export const layer = Layer.effect(
                 items: page.map((row) =>
                   summarize(
                     row,
-                    counts.get(row.id) ?? { open: 0, outdated: 0 },
+                    counts.get(row.id) ?? { open: 0, outdated: 0, format: "markdown" },
                     access.serverId,
                     origin,
                   ),
@@ -895,108 +1354,433 @@ export const layer = Layer.effect(
           }),
         );
       }),
-      annotate: Effect.fn("Reviews.annotate")(function* (access, actor, reviewId, input, origin) {
+      draft: Effect.fn("Reviews.draft")(function* (access, profile, reviewId, input, origin) {
         const at = yield* Clock.currentTimeMillis;
-        const id = RV.AnnotationId.make(yield* ids.uuid());
-        return yield* run(access, "reviews.annotate", (tx) =>
+        const id = RV.DraftId.make(yield* ids.uuid());
+        const peeked = yield* peek(access, "reviews.draft", reviewId);
+        const texts =
+          input.kind === "comment"
+            ? yield* loadTexts(access.serverId, peeked.current.content, [
+                input.page ??
+                  (peeked.current.content.kind === "site"
+                    ? peeked.current.content.manifest.entry
+                    : ""),
+              ])
+            : new Map<string, string>();
+        return yield* run(access, "reviews.draft", (tx) =>
           Effect.gen(function* () {
-            const author = yield* actorOf(tx, access, actor, at);
-            const prior = yield* tx.reviews.annotationByRequest(access.grantId, input.requestKey);
+            const person = yield* personOf(tx, access, profile, at);
+            const prior = yield* tx.reviews.draftByRequest(access.grantId, input.requestKey);
+            const row = prior === null ? yield* requireActive(tx, reviewId) : null;
+            let draft: Model.DraftRow;
             if (prior !== null) {
               if (
                 prior.docId !== reviewId ||
-                prior.parentId !== null ||
-                prior.authorId !== author.id ||
+                prior.authorId !== person.id ||
+                prior.target.kind !== input.kind ||
                 prior.body !== input.body
               )
                 return yield* conflict();
-              const row = yield* requireDoc(tx, reviewId);
-              return yield* threadResult(tx, access, row, prior.id, false, origin);
-            }
-            const row = yield* requireActive(tx, reviewId);
-            if (input.version !== null && input.version !== row.currentVersion)
-              return yield* stale(row, input.version);
-            yield* roomForComments(tx, row);
-            const version = yield* tx.reviews.version(row.id, row.currentVersion);
-            if (version === null) return yield* Effect.die("A review's current version is missing");
-            const located = Anchors.locate(version.markdown, input);
-            if (located.kind === "missing")
-              return yield* new E.InvalidInput({
-                message: `The quote was not found in version ${row.currentVersion}. Copy it exactly from the document (read_review returns its Markdown).`,
-              });
-            if (located.kind === "ambiguous")
-              return yield* new E.InvalidInput({
-                message: `The quote appears ${located.count} times in version ${row.currentVersion}. Add prefix or suffix: the text just before or after the place you mean.`,
-              });
-            if (new TextEncoder().encode(located.anchor.exact).length > RV.maxCommentBytes)
-              return yield* new E.InvalidInput({
-                message: "The quote is too long. Quote at most a few paragraphs.",
-              });
-            yield* tx.reviews.insertAnnotation({
-              id,
-              docId: row.id,
-              parentId: null,
-              thread: {
-                version: row.currentVersion,
-                createdVersion: row.currentVersion,
-                anchor: located.anchor,
-                state: "open",
-                suggestion: input.suggestion ?? null,
-                resolvedBy: null,
-                resolvedAt: null,
-              },
-              body: input.body,
-              authorId: author.id,
-              grantId: access.grantId,
-              requestKey: input.requestKey,
-              createdAt: at,
-            });
-            const saved = { ...row, updatedAt: Math.max(at, row.updatedAt) };
-            yield* tx.reviews.saveDoc(saved);
-            return yield* threadResult(tx, access, saved, id, true, origin);
-          }),
-        );
-      }),
-      reply: Effect.fn("Reviews.reply")(
-        function* (access, actor, reviewId, annotationId, input, origin) {
-          const at = yield* Clock.currentTimeMillis;
-          const id = RV.AnnotationId.make(yield* ids.uuid());
-          return yield* run(access, "reviews.reply", (tx) =>
-            Effect.gen(function* () {
-              const author = yield* actorOf(tx, access, actor, at);
-              const prior = yield* tx.reviews.annotationByRequest(access.grantId, input.requestKey);
-              if (prior !== null) {
-                if (
-                  prior.docId !== reviewId ||
-                  prior.parentId === null ||
-                  prior.authorId !== author.id ||
-                  prior.body !== input.body
-                )
-                  return yield* conflict();
-                const row = yield* requireDoc(tx, reviewId);
-                return yield* threadResult(tx, access, row, prior.parentId, false, origin);
+              draft = prior;
+            } else {
+              if (row === null) return yield* Effect.die("A review is missing");
+              if ((yield* tx.reviews.drafts(row.id, person.id)).length >= RV.maxDrafts)
+                return yield* new E.ReviewStateConflict({
+                  message: `You have ${RV.maxDrafts} drafts on this review, the most one reviewer keeps. Submit or delete some first.`,
+                });
+              let target: Model.DraftTarget;
+              if (input.kind === "reply")
+                target = {
+                  kind: "reply",
+                  threadId: (yield* threadOf(tx, row, input.annotationId)).id,
+                };
+              else {
+                if (input.version !== row.currentVersion) return yield* stale(row, input.version);
+                if (row.currentVersion !== peeked.current.number) return yield* moved();
+                const current = yield* requireVersion(tx, row, row.currentVersion);
+                target = {
+                  kind: "comment",
+                  version: row.currentVersion,
+                  ...(yield* place(current.content, texts, row.currentVersion, input, true)),
+                };
               }
-              const row = yield* requireActive(tx, reviewId);
-              const thread = yield* threadOf(tx, row, annotationId);
-              yield* roomForComments(tx, row);
-              yield* tx.reviews.insertAnnotation({
+              draft = {
                 id,
                 docId: row.id,
-                parentId: thread.id,
-                thread: null,
+                authorId: person.id,
+                target,
                 body: input.body,
-                authorId: author.id,
+                suggestion: input.kind === "comment" ? (input.suggestion ?? null) : null,
                 grantId: access.grantId,
                 requestKey: input.requestKey,
                 createdAt: at,
-              });
-              const saved = { ...row, updatedAt: Math.max(at, row.updatedAt) };
-              yield* tx.reviews.saveDoc(saved);
-              return yield* threadResult(tx, access, saved, thread.id, true, origin);
+                updatedAt: at,
+              };
+              yield* tx.reviews.insertDraft(draft);
+            }
+            const doc = row ?? (yield* requireDoc(tx, reviewId));
+            return {
+              data: {
+                review: yield* summaryOf(tx, access, doc, origin),
+                draft: draftOf(draft, fitOf(draft, peeked.current, texts)),
+                created: prior === null,
+              },
+              included: yield* included(tx, [doc.authorId, person.id], [doc.conversationId]),
+            };
+          }),
+        );
+      }),
+      editDraft: Effect.fn("Reviews.editDraft")(
+        function* (access, profile, reviewId, draftId, input, origin) {
+          const at = yield* Clock.currentTimeMillis;
+          const peeked = yield* peek(access, "reviews.draft", reviewId);
+          const mine = peeked.drafts.find((item) => item.id === draftId);
+          const texts = yield* loadTexts(
+            access.serverId,
+            peeked.current.content,
+            mine?.target.kind === "comment" && mine.target.page !== null ? [mine.target.page] : [],
+          );
+          return yield* run(access, "reviews.draft", (tx) =>
+            Effect.gen(function* () {
+              const person = yield* personOf(tx, access, profile, at);
+              const found = yield* tx.reviews.draft(draftId);
+              if (found === null || found.docId !== reviewId || found.authorId !== person.id)
+                return yield* draftNotFound();
+              const row = yield* requireActive(tx, reviewId);
+              const saved: Model.DraftRow = {
+                ...found,
+                body: input.body,
+                suggestion: found.target.kind === "comment" ? (input.suggestion ?? null) : null,
+                updatedAt: Math.max(at, found.createdAt),
+              };
+              yield* tx.reviews.saveDraft(saved);
+              return {
+                data: {
+                  review: yield* summaryOf(tx, access, row, origin),
+                  draft: draftOf(saved, fitOf(saved, peeked.current, texts)),
+                  created: true,
+                },
+                included: yield* included(tx, [row.authorId, person.id], [row.conversationId]),
+              };
             }),
           );
         },
       ),
+      deleteDraft: Effect.fn("Reviews.deleteDraft")(
+        function* (access, profile, reviewId, draftId, origin) {
+          const at = yield* Clock.currentTimeMillis;
+          return yield* run(access, "reviews.draft", (tx) =>
+            Effect.gen(function* () {
+              const person = yield* personOf(tx, access, profile, at);
+              const row = yield* requireDoc(tx, reviewId);
+              const found = yield* tx.reviews.draft(draftId);
+              // Someone else's draft is as good as gone: nothing about it is told or changed.
+              const mine = found !== null && found.docId === row.id && found.authorId === person.id;
+              if (mine) yield* tx.reviews.deleteDraft(draftId);
+              return {
+                data: { review: yield* summaryOf(tx, access, row, origin), deleted: mine },
+                included: yield* included(tx, [row.authorId], [row.conversationId]),
+              };
+            }),
+          );
+        },
+      ),
+      submit: Effect.fn("Reviews.submit")(function* (access, actor, reviewId, input, origin) {
+        const at = yield* Clock.currentTimeMillis;
+        const submissionId = RV.SubmissionId.make(yield* ids.uuid());
+        const inputHash = yield* fingerprint({
+          reviewId,
+          actor: actor.kind === "agent" ? actor.participantId : "person",
+          kind: input.kind,
+          summary: input.summary,
+          ...(input.source === "drafts"
+            ? { version: input.version }
+            : { comments: input.comments, replies: input.replies }),
+        });
+        // Page text for every comment placed on, or carried to, the current version.
+        const peeked = yield* peek(access, "reviews.submit", reviewId);
+        const content = peeked.current.content;
+        const entry = content.kind === "site" ? content.manifest.entry : "";
+        const texts = yield* loadTexts(
+          access.serverId,
+          content,
+          input.source === "inline"
+            ? input.comments.map((comment) => comment.page ?? entry)
+            : peeked.drafts.flatMap((draft) =>
+                draft.target.kind === "comment" && draft.target.page !== null
+                  ? [draft.target.page]
+                  : [],
+              ),
+        );
+        const charged = actor.kind === "agent";
+        const work = run(access, "reviews.submit", (tx) =>
+          Effect.gen(function* () {
+            const reviewer = yield* actorOf(tx, access, actor, at);
+            const prior = yield* tx.reviews.submissionByRequest(access.grantId, input.requestKey);
+            if (prior !== null) {
+              if (
+                prior.docId !== reviewId ||
+                prior.reviewerId !== reviewer.id ||
+                prior.inputHash !== inputHash
+              )
+                return yield* conflict();
+              const row = yield* requireDoc(tx, reviewId);
+              const rows = yield* tx.reviews.annotations(row.id);
+              const mine = rows.filter((item) => item.submissionId === prior.id);
+              return {
+                result: {
+                  data: {
+                    review: yield* summaryOf(tx, access, row, origin),
+                    submission: submissionOf(prior),
+                    published: mine.map((item) => item.id),
+                    outdated: mine.flatMap((item) =>
+                      item.thread?.state === "outdated" && item.thread.version < prior.version
+                        ? [{ annotationId: item.id, quote: item.thread.anchor.exact }]
+                        : [],
+                    ),
+                    messageId: prior.messageId,
+                    created: false,
+                  },
+                  included: yield* included(tx, [row.authorId, reviewer.id], [row.conversationId]),
+                },
+                messages: [],
+              };
+            }
+            const row = yield* requireActive(tx, reviewId);
+            if (input.source === "drafts" && input.version !== row.currentVersion)
+              return yield* stale(row, input.version);
+            if (row.currentVersion !== peeked.current.number) return yield* moved();
+            if (input.kind !== "comment" && reviewer.id === row.authorId)
+              return yield* new E.Forbidden({
+                message:
+                  "You are this review's author: you cannot approve it or request changes to it. Reply to the threads, or publish a new version with revise_review_doc.",
+              });
+            const current = yield* tx.reviews.submissions(row.id);
+            const status = Status.next(
+              row.status,
+              input.kind === "approve"
+                ? {
+                    kind: "approve",
+                    openRequests: Status.openRequests(
+                      current.filter((item) => item.version === row.currentVersion),
+                      reviewer.id,
+                    ),
+                  }
+                : { kind: input.kind },
+            );
+            if (status === null) return yield* finished(row);
+            const version = yield* requireVersion(tx, row, row.currentVersion);
+            // Every comment and reply this submission publishes, placed before anything is written.
+            const comments: Array<{
+              readonly thread: Model.Thread;
+              readonly body: RV.CommentBody;
+            }> = [];
+            const replies: Array<{
+              readonly threadId: RV.AnnotationId;
+              readonly body: RV.CommentBody;
+            }> = [];
+            const outdated: Array<typeof RV.Moved.Type> = [];
+            const drafts =
+              input.source === "drafts" ? yield* tx.reviews.drafts(row.id, reviewer.id) : [];
+            const open = {
+              state: "open" as const,
+              resolvedBy: null,
+              resolvedAt: null,
+            };
+            if (input.source === "inline") {
+              for (const comment of input.comments)
+                comments.push({
+                  thread: {
+                    ...(yield* place(version.content, texts, row.currentVersion, comment, false)),
+                    version: row.currentVersion,
+                    createdVersion: row.currentVersion,
+                    suggestion: comment.suggestion ?? null,
+                    ...open,
+                  },
+                  body: comment.body,
+                });
+              for (const reply of input.replies)
+                replies.push({
+                  threadId: (yield* threadOf(tx, row, reply.annotationId)).id,
+                  body: reply.body,
+                });
+            } else
+              for (const draft of drafts) {
+                const target = draft.target;
+                if (target.kind === "reply") {
+                  replies.push({ threadId: target.threadId, body: draft.body });
+                  continue;
+                }
+                // A draft written on an older version follows its words to the current one, or
+                // is published as outdated on the version it was written on: never dropped.
+                const next =
+                  target.version === row.currentVersion
+                    ? ({ kind: "carried", anchor: target.anchor } as const)
+                    : carry(target, version.content, texts);
+                const thread: Model.Thread =
+                  next.kind === "carried"
+                    ? {
+                        ...target,
+                        anchor: next.anchor,
+                        version: row.currentVersion,
+                        createdVersion: row.currentVersion,
+                        suggestion: draft.suggestion,
+                        ...open,
+                      }
+                    : {
+                        ...target,
+                        createdVersion: target.version,
+                        suggestion: draft.suggestion,
+                        ...open,
+                        state: "outdated",
+                      };
+                if (next.kind === "outdated")
+                  outdated.push({
+                    annotationId: RV.AnnotationId.make(draft.id),
+                    quote: target.anchor.exact,
+                  });
+                comments.push({ thread, body: draft.body });
+              }
+            if (input.kind === "comment" && comments.length + replies.length === 0)
+              return yield* new E.InvalidInput({
+                message:
+                  input.source === "drafts"
+                    ? "You have no drafts to submit. Comment on the document first, or choose Request changes or Approve."
+                    : "Nothing to submit: give comments or replies, or a decision.",
+              });
+            if (
+              (yield* tx.reviews.annotationCount(row.id)) + comments.length + replies.length >
+              RV.maxAnnotations
+            )
+              return yield* new E.ReviewStateConflict({
+                message: `This review would hold more than ${RV.maxAnnotations} comments and replies, the most one review holds. Publish a new review to continue.`,
+              });
+            const author = yield* tx.participant(row.authorId);
+            if (author === null) return yield* Effect.die("A review's author is missing");
+            const conversation = yield* authorRoute(tx, access, row, reviewer, at);
+            // The author's own submission tells the reviewers it answered; any other tells the author.
+            const answered: Array<M.Participant> = [];
+            if (reviewer.id === row.authorId)
+              for (const reply of replies) {
+                const thread = yield* tx.reviews.annotation(reply.threadId);
+                if (thread === null || thread.authorId === reviewer.id) continue;
+                if (answered.some((item) => item.id === thread.authorId)) continue;
+                const who = yield* tx.participant(thread.authorId);
+                if (who !== null) answered.push(who);
+              }
+            const told = reviewer.id === row.authorId ? answered : [author];
+            const url = Model.reviewUrl(origin, access.serverId, row.id);
+            const versionText = `**${row.title}** (version ${row.currentVersion})`;
+            const verdict =
+              input.kind === "approve"
+                ? status === "approved"
+                  ? `approved ${versionText}`
+                  : `approved ${versionText}; changes are still requested by another reviewer`
+                : input.kind === "request_changes"
+                  ? `requested changes to ${versionText}`
+                  : `commented on ${versionText}`;
+            const parts = [
+              ...(comments.length > 0 ? [plural(comments.length, "comment", "comments")] : []),
+              ...(replies.length > 0 ? [plural(replies.length, "reply", "replies")] : []),
+            ];
+            const counted = parts.length === 0 ? "" : ` with ${parts.join(" and ")}`;
+            const next =
+              input.kind === "request_changes"
+                ? `\n\nRead it with read_review (reviewId ${row.id}), address the open threads, then publish a new version with revise_review_doc.`
+                : input.kind === "comment" && reviewer.id !== row.authorId
+                  ? `\n\nRead the comments with read_review (reviewId ${row.id}); answer them with submit_review.`
+                  : "";
+            const names = told.map((item) => `@${item.name} `).join("");
+            const message = yield* post(tx, access, {
+              sender: reviewer,
+              conversation,
+              body: `${names}${reviewer.name} ${verdict}${counted}.${input.summary === undefined ? "" : `\n\n${input.summary}`}${next}\n\n${url}`,
+              mention: told[0]?.id ?? null,
+              id: charged ? yield* charge() : M.MessageId.make(yield* ids.uuid()),
+              at,
+            });
+            const submission: Model.SubmissionRow = {
+              id: submissionId,
+              docId: row.id,
+              version: row.currentVersion,
+              reviewerId: reviewer.id,
+              kind: input.kind,
+              summary: input.summary ?? null,
+              comments: comments.length,
+              replies: replies.length,
+              messageId: message.data.item.id,
+              grantId: access.grantId,
+              requestKey: input.requestKey,
+              inputHash,
+              createdAt: at,
+            };
+            yield* tx.reviews.insertSubmission(submission);
+            const published: Array<RV.AnnotationId> = [];
+            // A draft keeps its ID once published, so the page that showed it finds it again.
+            const draftIds = drafts.filter((draft) => draft.target.kind === "comment");
+            let index = 0;
+            for (const comment of comments) {
+              const draftId = draftIds[index]?.id;
+              index += 1;
+              const id = RV.AnnotationId.make(draftId ?? (yield* ids.uuid()));
+              published.push(id);
+              yield* tx.reviews.insertAnnotation({
+                id,
+                docId: row.id,
+                parentId: null,
+                submissionId,
+                thread: comment.thread,
+                body: comment.body,
+                authorId: reviewer.id,
+                createdAt: at,
+              });
+            }
+            const replyDrafts = drafts.filter((draft) => draft.target.kind === "reply");
+            index = 0;
+            for (const reply of replies) {
+              const draftId = replyDrafts[index]?.id;
+              index += 1;
+              const id = RV.AnnotationId.make(draftId ?? (yield* ids.uuid()));
+              published.push(id);
+              yield* tx.reviews.insertAnnotation({
+                id,
+                docId: row.id,
+                parentId: reply.threadId,
+                submissionId,
+                thread: null,
+                body: reply.body,
+                authorId: reviewer.id,
+                createdAt: at,
+              });
+            }
+            for (const draft of drafts) yield* tx.reviews.deleteDraft(draft.id);
+            const saved = { ...row, status, updatedAt: Math.max(at, row.updatedAt) };
+            yield* tx.reviews.saveDoc(saved);
+            return {
+              result: {
+                data: {
+                  review: yield* summaryOf(tx, access, saved, origin),
+                  submission: submissionOf(submission),
+                  published,
+                  outdated,
+                  messageId: message.data.item.id,
+                  created: true,
+                },
+                included: yield* included(
+                  tx,
+                  [row.authorId, reviewer.id, ...told.map((item) => item.id)],
+                  [conversation.id],
+                ),
+              },
+              messages: [message],
+            };
+          }),
+        );
+        // A person's submission charges nothing, so it never needs capacity.
+        const outcome = yield* Metering.withCapacity(meter)(work);
+        yield* announce(outcome.messages);
+        return outcome.result;
+      }),
       setState: Effect.fn("Reviews.setState")(
         function* (access, actor, reviewId, annotationId, state, origin) {
           const at = yield* Clock.currentTimeMillis;
@@ -1011,118 +1795,45 @@ export const layer = Layer.effect(
               const unchanged =
                 thread.state === "outdated" ||
                 (state === "resolved" ? thread.state === "resolved" : thread.state === "open");
-              if (unchanged) return yield* threadResult(tx, access, row, found.id, false, origin);
-              yield* tx.reviews.saveThread({
-                ...found,
-                thread:
-                  state === "resolved"
-                    ? {
-                        ...thread,
-                        state,
-                        resolvedBy: who.id,
-                        resolvedAt: Math.max(at, found.createdAt),
-                      }
-                    : { ...thread, state, resolvedBy: null, resolvedAt: null },
-              });
-              const saved = { ...row, updatedAt: Math.max(at, row.updatedAt) };
-              yield* tx.reviews.saveDoc(saved);
-              return yield* threadResult(tx, access, saved, found.id, true, origin);
+              if (!unchanged)
+                yield* tx.reviews.saveThread({
+                  ...found,
+                  thread:
+                    state === "resolved"
+                      ? {
+                          ...thread,
+                          state,
+                          resolvedBy: who.id,
+                          resolvedAt: Math.max(at, found.createdAt),
+                        }
+                      : { ...thread, state, resolvedBy: null, resolvedAt: null },
+                });
+              const saved = unchanged ? row : { ...row, updatedAt: Math.max(at, row.updatedAt) };
+              if (!unchanged) yield* tx.reviews.saveDoc(saved);
+              const rows = yield* tx.reviews.annotations(row.id);
+              const result = threads(rows).find((item) => item.id === found.id);
+              if (result === undefined) return yield* Effect.die("A review thread is missing");
+              return {
+                data: {
+                  review: yield* summaryOf(tx, access, saved, origin),
+                  annotation: result,
+                  created: !unchanged,
+                },
+                included: yield* included(
+                  tx,
+                  [
+                    row.authorId,
+                    result.authorId,
+                    ...result.replies.map((reply) => reply.authorId),
+                    ...(result.resolvedById === undefined ? [] : [result.resolvedById]),
+                  ],
+                  [row.conversationId],
+                ),
+              };
             }),
           );
         },
       ),
-      decide: Effect.fn("Reviews.decide")(function* (access, profile, reviewId, input, origin) {
-        const at = yield* Clock.currentTimeMillis;
-        const id = yield* ids.uuid();
-        const outcome = yield* run(access, "reviews.decide", (tx) =>
-          Effect.gen(function* () {
-            const person = yield* personOf(tx, access, profile, at);
-            const prior = yield* tx.reviews.decisionByRequest(access.grantId, input.requestKey);
-            if (prior !== null) {
-              if (
-                prior.docId !== reviewId ||
-                prior.reviewerId !== person.id ||
-                prior.kind !== input.kind ||
-                prior.summary !== input.summary
-              )
-                return yield* conflict();
-              const row = yield* requireDoc(tx, reviewId);
-              return {
-                result: {
-                  data: {
-                    review: yield* summaryOf(tx, access, row, origin),
-                    messageId: prior.messageId,
-                    created: false,
-                  },
-                  included: yield* included(tx, [row.authorId, person.id], [row.conversationId]),
-                },
-                messages: [],
-              };
-            }
-            const row = yield* requireActive(tx, reviewId);
-            if (input.version !== row.currentVersion) return yield* stale(row, input.version);
-            const current = (yield* tx.reviews.decisions(row.id)).filter(
-              (item) => item.version === row.currentVersion,
-            );
-            const status = Status.next(
-              row.status,
-              input.kind === "approve"
-                ? { kind: "approve", openRequests: Status.openRequests(current, person.id) }
-                : { kind: "request_changes" },
-            );
-            if (status === null) return yield* finished(row);
-            const author = yield* tx.participant(row.authorId);
-            if (author === null) return yield* Effect.die("A review's author is missing");
-            const conversation = yield* authorRoute(tx, access, row, person, at);
-            const url = Model.reviewUrl(origin, access.serverId, row.id);
-            const verdict =
-              input.kind === "approve"
-                ? status === "approved"
-                  ? `approved **${row.title}** (version ${row.currentVersion}).`
-                  : `approved **${row.title}** (version ${row.currentVersion}); changes are still requested by another reviewer.`
-                : `requested changes to **${row.title}** (version ${row.currentVersion}).`;
-            const next =
-              input.kind === "approve"
-                ? ""
-                : `\n\nRead it with read_review (reviewId ${row.id}), address the open threads, then publish a new version with revise_review_doc.`;
-            const message = yield* post(tx, access, {
-              sender: person,
-              conversation,
-              body: `@${author.name} ${person.name} ${verdict}\n\n${input.summary}${next}\n\n${url}`,
-              mention: author.id,
-              id: M.MessageId.make(yield* ids.uuid()),
-              at,
-            });
-            yield* tx.reviews.insertDecision({
-              id,
-              docId: row.id,
-              version: row.currentVersion,
-              reviewerId: person.id,
-              kind: input.kind,
-              summary: input.summary,
-              messageId: message.data.item.id,
-              grantId: access.grantId,
-              requestKey: input.requestKey,
-              createdAt: at,
-            });
-            const saved = { ...row, status, updatedAt: Math.max(at, row.updatedAt) };
-            yield* tx.reviews.saveDoc(saved);
-            return {
-              result: {
-                data: {
-                  review: yield* summaryOf(tx, access, saved, origin),
-                  messageId: message.data.item.id,
-                  created: true,
-                },
-                included: yield* included(tx, [row.authorId, person.id], [conversation.id]),
-              },
-              messages: [message],
-            };
-          }),
-        );
-        yield* announce(outcome.messages);
-        return outcome.result;
-      }),
       withdraw: Effect.fn("Reviews.withdraw")(function* (access, profile, reviewId, input, origin) {
         const at = yield* Clock.currentTimeMillis;
         const outcome = yield* run(access, "reviews.withdraw", (tx) =>
@@ -1182,6 +1893,32 @@ export const layer = Layer.effect(
         );
         yield* announce(outcome.messages);
         return outcome.result;
+      }),
+      file: fileOf,
+      keepFrame: Effect.fn("Reviews.keepFrame")(function* (request, document) {
+        const now = yield* Clock.currentTimeMillis;
+        const served = yield* fileOf(request);
+        if (served.kind !== "file" || !RV.isPage(request.path)) return null;
+        if (new TextEncoder().encode(document).length > Files.maxFrameBytes) return null;
+        for (const [id, kept] of frames)
+          if (now - kept.at > Files.frameMillis || frames.size >= Files.maxFrames)
+            frames.delete(id);
+        const id = Encoding.encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+        frames.set(id, { reviewId: request.reviewId, path: request.path, html: document, at: now });
+        return id;
+      }),
+      frame: Effect.fn("Reviews.frame")(function* (request, id) {
+        const now = yield* Clock.currentTimeMillis;
+        const kept = frames.get(id);
+        if (
+          kept === undefined ||
+          kept.reviewId !== request.reviewId ||
+          kept.path !== request.path ||
+          now - kept.at > Files.frameMillis
+        )
+          return null;
+        const served = yield* fileOf(request);
+        return served.kind === "file" ? kept.html : null;
       }),
     });
   }),

@@ -116,6 +116,9 @@ export async function start(t, options = {}) {
       transferStore.TALKTO_R2_OBJECT_BASE = options.transferObjectBase;
     transferBucket.r2Buckets = { TRANSFERS: "talkto-test-transfers" };
   }
+  // HTML reviews keep their files in the same bucket, through the binding alone.
+  if (options.reviews && options.reviewFiles !== false)
+    transferBucket.r2Buckets = { TRANSFERS: "talkto-test-transfers" };
   // A throwaway key per run; hosts are answered by the test's handler, never the real services.
   const wakes = {};
   if (options.wakeKey) wakes.TALKTO_WAKE_KEY = randomBytes(32).toString("base64url");

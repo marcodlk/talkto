@@ -605,8 +605,7 @@ export const execute = Effect.fn("Agent.execute")(function* (
     case RV.publishToolName:
     case RV.reviseToolName:
     case RV.readToolName:
-    case RV.annotateToolName:
-    case RV.replyToolName:
+    case RV.submitToolName:
     case RV.resolveToolName:
     case RV.listToolName:
       return { ...(yield* reviews(access, command, new URL(meta.instructions.url).origin)), meta };
@@ -622,6 +621,7 @@ const reviews = Effect.fn("Agent.reviews")(function* (
   | M.Outcome<RV.Revised>
   | M.Outcome<RV.ReviewDetail>
   | M.Outcome<RV.AnnotationResult>
+  | M.Outcome<RV.Submitted>
   | M.Outcome<RV.ReviewList>,
   E.Failure,
   Reviews.Reviews
@@ -633,11 +633,11 @@ const reviews = Effect.fn("Agent.reviews")(function* (
     case RV.reviseToolName:
       return yield* service.revise(access, command.input, origin);
     case RV.readToolName: {
-      const { participantId, reviewId, version } = command.input;
+      const { participantId, reviewId, version, path } = command.input;
       return yield* service.read(
         access,
         { kind: "agent", participantId },
-        { reviewId, ...present("version", version) },
+        { reviewId, ...present("version", version), ...present("path", path) },
         origin,
       );
     }
@@ -645,24 +645,21 @@ const reviews = Effect.fn("Agent.reviews")(function* (
       const { serverId: _server, participantId, ...query } = command.input;
       return yield* service.list(access, { kind: "agent", participantId }, query, origin);
     }
-    case RV.annotateToolName: {
-      const { serverId: _server, participantId, reviewId, ...comment } = command.input;
-      return yield* service.annotate(
+    case RV.submitToolName: {
+      const { participantId, reviewId, requestKey, comments, replies, decision, summary } =
+        command.input;
+      return yield* service.submit(
         access,
         { kind: "agent", participantId },
         reviewId,
-        { ...comment, version: null },
-        origin,
-      );
-    }
-    case RV.replyToolName: {
-      const { participantId, reviewId, annotationId, requestKey, body } = command.input;
-      return yield* service.reply(
-        access,
-        { kind: "agent", participantId },
-        reviewId,
-        annotationId,
-        { requestKey, body },
+        {
+          source: "inline",
+          requestKey,
+          kind: decision ?? "comment",
+          ...present("summary", summary),
+          comments: comments ?? [],
+          replies: replies ?? [],
+        },
         origin,
       );
     }

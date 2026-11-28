@@ -8,6 +8,8 @@ import type * as RV from "@talkto/api/reviews";
 
 /** What can happen to a review. */
 export type Event =
+  /** A reviewer published comments or replies and decided nothing: the status stays. */
+  | { readonly kind: "comment" }
   /** A reviewer asked for changes to the current version. */
   | { readonly kind: "request_changes" }
   /**
@@ -31,8 +33,9 @@ const active: Partial<Record<Event["kind"], Step>> = {
 };
 /** From each status, the events it allows and where each leads. */
 export const transitions: Readonly<Record<RV.Status, Partial<Record<Event["kind"], Step>>>> = {
-  in_review: active,
-  changes_requested: active,
+  // Comments alone lead nowhere: the review stays where it is.
+  in_review: { ...active, comment: () => "in_review" },
+  changes_requested: { ...active, comment: () => "changes_requested" },
   approved: {},
   withdrawn: {},
 };
@@ -45,15 +48,18 @@ export const next = (status: RV.Status, event: Event): RV.Status | null =>
 export const isFinal = (status: RV.Status) => Object.keys(transitions[status]).length === 0;
 
 /**
- * Reviewers other than `reviewer` whose latest decision on one version asks for changes. Decisions
- * are given oldest first; a reviewer's later approval replaces their own earlier request.
+ * Reviewers other than `reviewer` whose latest decision on one version asks for changes.
+ * Submissions are given oldest first; a reviewer's later approval replaces their own earlier
+ * request, and a submission of comments only replaces nothing.
  */
 export const openRequests = (
-  decisions: ReadonlyArray<{ readonly reviewerId: string; readonly kind: RV.DecisionKind }>,
+  submissions: ReadonlyArray<{ readonly reviewerId: string; readonly kind: RV.SubmissionKind }>,
   reviewer: string,
 ): number => {
-  const latest = new Map<string, RV.DecisionKind>();
-  for (const decision of decisions) latest.set(decision.reviewerId, decision.kind);
+  const latest = new Map<string, RV.SubmissionKind>();
+  // Comments decide nothing: a reviewer's latest decision stands until they make another.
+  for (const item of submissions)
+    if (item.kind !== "comment") latest.set(item.reviewerId, item.kind);
   latest.delete(reviewer);
   return [...latest.values()].filter((kind) => kind === "request_changes").length;
 };

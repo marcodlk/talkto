@@ -3,6 +3,8 @@ import * as A from "@talkto/api/agent";
 import * as Mcp from "./mcp.js";
 import * as BoardSettings from "./board/settings.js";
 import * as ReviewSettings from "./reviews/settings.js";
+import * as ReviewRoute from "./reviews/route.js";
+import * as RV from "@talkto/api/reviews";
 import { present } from "./present.js";
 import * as Signals from "./signals.js";
 import * as SignalGuard from "./signal-guard.js";
@@ -120,7 +122,22 @@ const platformPath = (path: string) =>
   path.startsWith("/v1/accounts") ||
   path === "/v1/servers" ||
   /^\/v1\/servers\/[^/]+\/access(?:\/|$)/.test(path);
-const body = Effect.fn("Hosted.readBody")(function* (request: Request) {
+/** The largest request body most routes read. */
+const defaultBodyBytes = 131072;
+/** MCP calls carry a review's files when reviews are on (packages/api/src/reviews.ts). */
+const mcpBodyBytes = (env: Env) =>
+  ReviewSettings.fromEnv(env) ? RV.maxRequestBytes : defaultBodyBytes;
+const tooLarge = (limit: number, meta: Envelope.Meta) =>
+  Responses.failure(
+    413,
+    "request_too_large",
+    `The maximum request body is ${limit >= 1048576 ? `${limit / 1048576} MiB` : `${limit / 1024} KiB`}.`,
+    meta,
+  );
+const body = Effect.fn("Hosted.readBody")(function* (
+  request: Request,
+  limit: number = defaultBodyBytes,
+) {
   const stream = request.body;
   if (stream === null) return null;
   return yield* Effect.tryPromise({
@@ -133,7 +150,7 @@ const body = Effect.fn("Hosted.readBody")(function* (request: Request) {
           const next = await reader.read();
           if (next.done) break;
           size += next.value.byteLength;
-          if (size > 131072) {
+          if (size > limit) {
             await reader.cancel();
             return "too_large" as const;
           }
@@ -317,11 +334,8 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
     );
   }
   if (invited !== undefined) {
-    const payload = yield* body(request);
-    if (payload === "too_large")
-      return finish(
-        Responses.failure(413, "request_too_large", "The maximum request body is 128 KiB.", meta),
-      );
+    const payload = yield* body(request, mcpBodyBytes(env));
+    if (payload === "too_large") return finish(tooLarge(mcpBodyBytes(env), meta));
     // No feedback (a signed-in person's), no discovery: every call names its one server, and the
     // server object decides each operation for the invited principal (`Actors.mayRun`).
     const app: Mcp.Application = {
@@ -433,11 +447,8 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
           "This TalkTo sign-in was signed out on the Signed-in computers page. Sign in again to reconnect.",
       }),
     );
-  const payload = yield* body(request);
-  if (payload === "too_large")
-    return finish(
-      Responses.failure(413, "request_too_large", "The maximum request body is 128 KiB.", meta),
-    );
+  const payload = yield* body(request, mcpBodyBytes(env));
+  if (payload === "too_large") return finish(tooLarge(mcpBodyBytes(env), meta));
   const actor = verified.success;
   const app: Mcp.Application = {
     feedback: (input, requestMeta) =>
@@ -617,6 +628,11 @@ export function makeWorker(
       };
       try {
         if (Shell.isShellPath(url.pathname)) return await Shell.serveShell(request, env.ASSETS);
+        // HTML reviews' files: a signed address, no sign-in (reviews/route.ts).
+        if (ReviewRoute.matches(url.pathname))
+          return await ReviewRoute.serve(request, env, (serverId) =>
+            env.SERVERS.getByName(serverId),
+          );
         // Install files (/agents/<id>.md) come from the dialog's recipes; other files under
         // /agents/ are static assets.
         if (url.pathname.startsWith("/agents/")) {

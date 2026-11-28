@@ -64,6 +64,7 @@ import * as Board from "./board/service.js";
 import * as BoardSettings from "./board/settings.js";
 import * as Reviews from "./reviews/service.js";
 import * as ReviewSettings from "./reviews/settings.js";
+import * as ReviewFiles from "./reviews/files.js";
 import * as Memory from "./memory/service.js";
 import * as MemoryModel from "./memory/model.js";
 import * as MemoryBindings from "./memory/bindings.js";
@@ -108,6 +109,8 @@ export class TalkToServer extends DurableObject<Env> {
   private transfers = Transfers.unavailable;
   /** Swarm memory's Git store, chosen at composition: Artifacts, or none (memory/bindings.ts). */
   private memoryStore: MemoryModel.Repositories["Service"] = MemoryModel.unavailable;
+  /** HTML reviews' page texts and viewer documents, kept across this object's requests. */
+  private readonly reviewMemory = Reviews.memory();
   /** One memory head check, provision or sweep at a time on this object. */
   private readonly memoryLock = Semaphore.makeUnsafe(1);
   private reads = Reads.unmeasured;
@@ -254,6 +257,8 @@ export class TalkToServer extends DurableObject<Env> {
       Layer.provide(schedule),
       Layer.provide(identifiers),
       Layer.provide(Layer.succeed(Reviews.Deployment, { enabled: ReviewSettings.fromEnv(env) })),
+      Layer.provide(Layer.succeed(ReviewFiles.ReviewFiles, this.reviewFiles())),
+      Layer.provide(Layer.succeed(Reviews.Memory, this.reviewMemory)),
     );
     const application = TalkTo.layer.pipe(
       Layer.provide(Sqlite.layer(ctx.storage)),
@@ -631,6 +636,7 @@ export class TalkToServer extends DurableObject<Env> {
       await this.eraseMemory();
       await this.eraseTransfers(serverId);
       await this.eraseArchive(serverId);
+      await this.eraseReviewFiles(serverId);
       // The objects are gone, so the organization pool stops counting this server's transfers.
       await this.env.QUOTAS.getByName(accountId).releaseStorage({ accountId, serverId });
     }
@@ -842,6 +848,42 @@ export class TalkToServer extends DurableObject<Env> {
    * Messages committed against this server's current block that the quota authority has not been
    * told about yet, so an organization's usage count can be exact. Never refills or settles.
    */
+  /** One file of an HTML review version, behind its signed address (reviews/route.ts). */
+  async reviewFile(request: Reviews.FileRequest): Promise<Reviews.Served> {
+    return this.operation(
+      () =>
+        run(
+          Effect.flatMap(Reviews.Reviews, (reviews) => reviews.file(request)).pipe(
+            Effect.provide(this.application),
+          ),
+        ),
+      () => ({ kind: "refused" }),
+    );
+  }
+  /** Keep a page document the review viewer built; its id, or null for an invalid address. */
+  async keepReviewFrame(request: Reviews.FileRequest, document: string): Promise<string | null> {
+    return this.operation(
+      () =>
+        run(
+          Effect.flatMap(Reviews.Reviews, (reviews) => reviews.keepFrame(request, document)).pipe(
+            Effect.provide(this.application),
+          ),
+        ),
+      () => null,
+    );
+  }
+  /** A kept page document, or null when it is gone. */
+  async reviewFrame(request: Reviews.FileRequest, id: string): Promise<string | null> {
+    return this.operation(
+      () =>
+        run(
+          Effect.flatMap(Reviews.Reviews, (reviews) => reviews.frame(request, id)).pipe(
+            Effect.provide(this.application),
+          ),
+        ),
+      () => null,
+    );
+  }
   async unreportedUsage() {
     return this.operation(
       async () => LocalMeter.unreported(this.ctx.storage),
@@ -1279,6 +1321,12 @@ export class TalkToServer extends DurableObject<Env> {
     if (leaseAfter !== null) await this.armWake(leaseAfter);
     return settled;
   }
+  /** HTML reviews' file store: the transfer bucket, or none (Markdown reviews only). */
+  protected reviewFiles(): ReviewFiles.ReviewFiles["Service"] {
+    return this.env.TRANSFERS === undefined
+      ? ReviewFiles.unavailable
+      : ReviewFiles.fromBucket(this.env.TRANSFERS);
+  }
   /** The Factory history archive, or null without a bucket; verification subclasses may substitute one. */
   protected historyArchive(): Archive.ArchiveStore["Service"] | null {
     return this.env.TRANSFERS === undefined ? null : Archive.fromBucket(this.env.TRANSFERS);
@@ -1409,6 +1457,16 @@ export class TalkToServer extends DurableObject<Env> {
         return { backlog: false, archiveUsed };
     }
     return { backlog: true, archiveUsed };
+  }
+  /** Remove the files of this server's HTML reviews, when the deployment has a bucket. */
+  private async eraseReviewFiles(serverId: M.ServerId) {
+    const archive = this.historyArchive();
+    if (archive === null) return;
+    for (;;) {
+      const keys = await run(archive.list(ReviewFiles.serverPrefix(serverId), null, 1000));
+      if (keys.length === 0) return;
+      await run(archive.remove(keys));
+    }
   }
   /** Remove this server's archived history, when it ever archived any. */
   private async eraseArchive(serverId: M.ServerId) {

@@ -29,25 +29,46 @@ export const DocRow = Schema.Struct({
 /** Parsed document row. */
 export interface DocRow extends Schema.Schema.Type<typeof DocRow> {}
 
-/** One version with its body. */
-export const VersionRow = Schema.Struct({
-  docId: RV.ReviewId,
-  number: RV.VersionNumber,
-  markdown: RV.Markdown,
-  authorId: M.ParticipantId,
-  note: nullable(RV.Note),
-  grantId: nullable(M.GrantId),
-  requestKey: nullable(M.RequestKey),
-  inputHash: nullable(Schema.String),
-  messageId: M.MessageId,
-  createdAt: M.Count,
+/** One file of an HTML version as its manifest records it; `sha256` names its object. */
+export const ManifestFile = Schema.Struct({
+  path: RV.FilePath,
+  type: Schema.String,
+  bytes: M.Count,
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
 });
-/** Parsed version row. */
-export interface VersionRow extends Schema.Schema.Type<typeof VersionRow> {}
+/** Parsed manifest file. */
+export interface ManifestFile extends Schema.Schema.Type<typeof ManifestFile> {}
+/** An HTML version's files: the page it opens on and every file, in the order they were sent. */
+export const Manifest = Schema.Struct({
+  entry: RV.FilePath,
+  files: Schema.Array(ManifestFile),
+});
+/** Parsed manifest. */
+export interface Manifest extends Schema.Schema.Type<typeof Manifest> {}
 
-/** One version without its body: its size instead. */
+/** A version's body: Markdown, or the manifest of its files. */
+export type Content =
+  | { readonly kind: "markdown"; readonly markdown: RV.Markdown }
+  | { readonly kind: "site"; readonly manifest: Manifest };
+/** One version with its body. */
+export interface VersionRow {
+  readonly docId: RV.ReviewId;
+  readonly number: number;
+  readonly content: Content;
+  readonly bytes: number;
+  readonly authorId: M.ParticipantId;
+  readonly note: RV.Note | null;
+  readonly grantId: M.GrantId | null;
+  readonly requestKey: M.RequestKey | null;
+  readonly inputHash: string | null;
+  readonly messageId: M.MessageId;
+  readonly createdAt: number;
+}
+
+/** One version without its body: its format and size instead. */
 export const VersionInfoRow = Schema.Struct({
   number: RV.VersionNumber,
+  format: Schema.Literals(["markdown", "site"]),
   authorId: M.ParticipantId,
   note: nullable(RV.Note),
   bytes: M.Count,
@@ -56,50 +77,76 @@ export const VersionInfoRow = Schema.Struct({
 /** Parsed version details. */
 export interface VersionInfoRow extends Schema.Schema.Type<typeof VersionInfoRow> {}
 
+/** Where a comment sits: its quote and, on an HTML version, its page and the viewer's record. */
+export interface Place {
+  readonly anchor: RV.Anchor;
+  readonly page: RV.FilePath | null;
+  readonly htmlAnchor: RV.HtmlAnchor | null;
+}
 /** A thread's anchor and state; null on a reply. */
-export interface Thread {
+export interface Thread extends Place {
   readonly version: number;
   readonly createdVersion: number;
-  readonly anchor: RV.Anchor;
   readonly state: RV.AnnotationState;
   readonly suggestion: RV.CommentBody | null;
   readonly resolvedBy: M.ParticipantId | null;
   readonly resolvedAt: number | null;
 }
-/** One comment thread or reply. */
+/** One published comment thread or reply. */
 export interface AnnotationRow {
   readonly id: RV.AnnotationId;
   readonly docId: RV.ReviewId;
   /** The thread a reply belongs to; null on a thread. */
   readonly parentId: RV.AnnotationId | null;
+  readonly submissionId: RV.SubmissionId;
   readonly thread: Thread | null;
   readonly body: RV.CommentBody;
   readonly authorId: M.ParticipantId;
-  readonly grantId: M.GrantId;
-  readonly requestKey: M.RequestKey;
   readonly createdAt: number;
 }
 
-/** One person's decision on one version. */
-export const DecisionRow = Schema.Struct({
-  id: Schema.String,
+/** What a draft is: a comment on a quote of the version it was written on, or a reply. */
+export type DraftTarget =
+  | ({ readonly kind: "comment"; readonly version: number } & Place)
+  | { readonly kind: "reply"; readonly threadId: RV.AnnotationId };
+/** One unsubmitted draft; only its author reads it. */
+export interface DraftRow {
+  readonly id: RV.DraftId;
+  readonly docId: RV.ReviewId;
+  readonly authorId: M.ParticipantId;
+  readonly target: DraftTarget;
+  readonly body: RV.CommentBody;
+  readonly suggestion: RV.CommentBody | null;
+  readonly grantId: M.GrantId;
+  readonly requestKey: M.RequestKey;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+/** One submitted review. */
+export const SubmissionRow = Schema.Struct({
+  id: RV.SubmissionId,
   docId: RV.ReviewId,
   version: RV.VersionNumber,
   reviewerId: M.ParticipantId,
-  kind: RV.DecisionKind,
-  summary: RV.Summary,
+  kind: RV.SubmissionKind,
+  summary: nullable(RV.Summary),
+  comments: M.Count,
+  replies: M.Count,
   messageId: M.MessageId,
   grantId: M.GrantId,
   requestKey: M.RequestKey,
+  inputHash: Schema.String,
   createdAt: M.Count,
 });
-/** Parsed decision row. */
-export interface DecisionRow extends Schema.Schema.Type<typeof DecisionRow> {}
+/** Parsed submission row. */
+export interface SubmissionRow extends Schema.Schema.Type<typeof SubmissionRow> {}
 
-/** Thread counts a list row shows. */
+/** Thread counts a list row shows, and the current version's format. */
 export interface Counts {
   readonly open: number;
   readonly outdated: number;
+  readonly format: "markdown" | "site";
 }
 
 /**

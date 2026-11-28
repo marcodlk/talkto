@@ -28,7 +28,7 @@ export interface ReviewStore {
   /** Write a document's status, current version, withdrawal and update time. */
   readonly saveDoc: (row: Model.DocRow) => Read<void>;
   readonly list: (filter: ListFilter) => Read<ReadonlyArray<Model.DocRow>>;
-  /** Open threads on each document's current version, and its outdated threads. */
+  /** Open threads on each document's current version, its outdated threads and its format. */
   readonly counts: (ids: ReadonlyArray<RV.ReviewId>) => Read<ReadonlyMap<string, Model.Counts>>;
 
   readonly version: (docId: RV.ReviewId, number: number) => Read<Model.VersionRow | null>;
@@ -40,23 +40,37 @@ export interface ReviewStore {
   readonly versions: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.VersionInfoRow>>;
   readonly insertVersion: (row: Model.VersionRow) => Read<void>;
 
-  /** Every thread and reply of a document, oldest first. */
+  /** Every published thread and reply of a document, oldest first. */
   readonly annotations: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.AnnotationRow>>;
   readonly annotation: (id: RV.AnnotationId) => Read<Model.AnnotationRow | null>;
-  readonly annotationByRequest: (
-    grantId: M.GrantId,
-    requestKey: M.RequestKey,
-  ) => Read<Model.AnnotationRow | null>;
   readonly annotationCount: (docId: RV.ReviewId) => Read<number>;
   readonly insertAnnotation: (row: Model.AnnotationRow) => Read<void>;
   /** Write a thread's version, anchor, state and resolution. */
   readonly saveThread: (row: Model.AnnotationRow) => Read<void>;
 
-  /** Every decision on a document, oldest first. */
-  readonly decisions: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.DecisionRow>>;
-  readonly decisionByRequest: (
+  /** One reviewer's drafts on a document, oldest first. */
+  readonly drafts: (
+    docId: RV.ReviewId,
+    authorId: M.ParticipantId,
+  ) => Read<ReadonlyArray<Model.DraftRow>>;
+  readonly draft: (id: RV.DraftId) => Read<Model.DraftRow | null>;
+  readonly draftByRequest: (
     grantId: M.GrantId,
     requestKey: M.RequestKey,
-  ) => Read<Model.DecisionRow | null>;
-  readonly insertDecision: (row: Model.DecisionRow) => Read<void>;
+  ) => Read<Model.DraftRow | null>;
+  readonly insertDraft: (row: Model.DraftRow) => Read<void>;
+  /** Write a draft's body, suggestion and update time. */
+  readonly saveDraft: (row: Model.DraftRow) => Read<void>;
+  readonly deleteDraft: (id: RV.DraftId) => Read<void>;
+
+  /** Every submission on a document, oldest first. */
+  readonly submissions: (docId: RV.ReviewId) => Read<ReadonlyArray<Model.SubmissionRow>>;
+  readonly submissionByRequest: (
+    grantId: M.GrantId,
+    requestKey: M.RequestKey,
+  ) => Read<Model.SubmissionRow | null>;
+  readonly insertSubmission: (row: Model.SubmissionRow) => Read<void>;
+
+  /** The server's file-address key, made from `fresh` the first time it is asked for. */
+  readonly fileKey: (fresh: string) => Read<string>;
 }

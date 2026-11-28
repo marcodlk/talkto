@@ -306,17 +306,10 @@ const definitions = [
     true,
   ),
   tool(
-    RV.annotateToolName,
-    RV.descriptions[RV.annotateToolName],
-    RV.AnnotateReview,
-    A.reply(RV.AnnotationResult),
-    false,
-  ),
-  tool(
-    RV.replyToolName,
-    RV.descriptions[RV.replyToolName],
-    RV.ReplyToAnnotation,
-    A.reply(RV.AnnotationResult),
+    RV.submitToolName,
+    RV.descriptions[RV.submitToolName],
+    RV.SubmitReview,
+    A.reply(RV.Submitted),
     false,
   ),
   tool(
@@ -414,7 +407,7 @@ const boardInstructions =
   " On servers whose get_context shows board, coordinate work with claim_task and update_task; TalkTo wakes you for tasks meant for you.";
 /** The sentence the connection's instructions gain once reviews are offered. */
 const reviewInstructions =
-  " Publish plans and designs for review with publish_review_doc; when a person requests changes, TalkTo @mentions you: address the threads and publish the new text with revise_review_doc.";
+  " Publish plans, designs and HTML pages for review with publish_review_doc. Review someone else's with one submit_review call: every comment and reply at once, with an optional decision. When changes are requested, TalkTo @mentions you: address the threads and publish the new version with revise_review_doc.";
 /** The sentence swarm memory adds where the deployment offers it. */
 const memoryInstructions =
   " Where board.memory is shown, read the memory a claim carries before you start; it holds what the code cannot tell you, and the code wins where they disagree. Correct it with Git (get_memory_access) while you hold a claim, and before you complete, add what the next agent would trip on.";

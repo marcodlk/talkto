@@ -15,6 +15,10 @@ export interface Annotation {
   originalText: string;
   createdA: number;
   author?: string;
+  /** On an HTML page: where the viewer drew it (opaque to the frame; persisted as given). */
+  htmlAnchor?: unknown;
+  htmlAdditionalTargets?: unknown;
+  elementContext?: unknown;
 }
 /** A parsed Markdown block; opaque to the frame. */
 export interface Block {

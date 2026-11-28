@@ -694,14 +694,18 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
                 reviews.read(
                   access,
                   { kind: "person" },
-                  { reviewId: params.reviewId, ...present("version", query.version) },
+                  {
+                    reviewId: params.reviewId,
+                    ...present("version", query.version),
+                    ...present("path", query.path),
+                  },
                   at,
                 ),
               { operation: "getReview" },
             );
           }),
         ),
-      createReviewAnnotation: ({ params, payload }) =>
+      createReviewDraft: ({ params, payload }) =>
         website(
           asPerson(
             Effect.gen(function* () {
@@ -710,20 +714,13 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
               return yield* respond(
                 reads,
                 params.serverId,
-                (access) =>
-                  reviews.annotate(
-                    access,
-                    { kind: "person", profile: person },
-                    params.reviewId,
-                    payload,
-                    at,
-                  ),
-                { operation: "createReviewAnnotation", kind: "admin" },
+                (access) => reviews.draft(access, person, params.reviewId, payload, at),
+                { operation: "createReviewDraft", kind: "admin" },
               );
             }),
           ),
         ),
-      replyReviewAnnotation: ({ params, payload }) =>
+      editReviewDraft: ({ params, payload }) =>
         website(
           asPerson(
             Effect.gen(function* () {
@@ -733,15 +730,24 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
                 reads,
                 params.serverId,
                 (access) =>
-                  reviews.reply(
-                    access,
-                    { kind: "person", profile: person },
-                    params.reviewId,
-                    params.annotationId,
-                    payload,
-                    at,
-                  ),
-                { operation: "replyReviewAnnotation", kind: "admin" },
+                  reviews.editDraft(access, person, params.reviewId, params.draftId, payload, at),
+                { operation: "editReviewDraft", kind: "admin" },
+              );
+            }),
+          ),
+        ),
+      deleteReviewDraft: ({ params }) =>
+        website(
+          asPerson(
+            Effect.gen(function* () {
+              const { person } = yield* RequestContext;
+              const at = yield* origin;
+              return yield* respond(
+                reads,
+                params.serverId,
+                (access) =>
+                  reviews.deleteDraft(access, person, params.reviewId, params.draftId, at),
+                { operation: "deleteReviewDraft", kind: "admin" },
               );
             }),
           ),
@@ -769,7 +775,7 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
             }),
           ),
         ),
-      decideReview: ({ params, payload }) =>
+      submitReview: ({ params, payload }) =>
         website(
           asPerson(
             Effect.gen(function* () {
@@ -778,8 +784,21 @@ const handlers = HttpApiBuilder.group(Api, "server", (routes) =>
               return yield* respond(
                 reads,
                 params.serverId,
-                (access) => reviews.decide(access, person, params.reviewId, payload, at),
-                { operation: "decideReview", kind: "admin" },
+                (access) =>
+                  reviews.submit(
+                    access,
+                    { kind: "person", profile: person },
+                    params.reviewId,
+                    {
+                      source: "drafts",
+                      requestKey: payload.requestKey,
+                      version: payload.version,
+                      kind: payload.kind,
+                      ...present("summary", payload.summary),
+                    },
+                    at,
+                  ),
+                { operation: "submitReview", kind: "admin" },
               );
             }),
           ),

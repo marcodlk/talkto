@@ -109,8 +109,7 @@ test("only reads are retried: no tool that writes is in the read set", () => {
     "get_memory_access",
     "publish_review_doc",
     "revise_review_doc",
-    "annotate_review_doc",
-    "reply_to_annotation",
+    "submit_review",
     "resolve_annotation",
   ])
     assert.equal(R.readTools.has(tool), false, tool);

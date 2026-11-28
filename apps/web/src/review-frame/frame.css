@@ -176,6 +176,78 @@ body {
   flex: 1;
   min-height: 0;
 }
+.rf-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0 10px;
+}
+.rf-shell .rf-page {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.rf-page.rf-on {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.rf-count {
+  margin-left: 6px;
+  color: var(--muted-foreground);
+}
+.rf-site {
+  min-height: 60vh;
+}
+/* Comments on an HTML page quote its text: the viewer's page-wide comment button stays hidden. */
+.rf-site [data-print-hide]:has(> button[title="Add global comment"]:only-child),
+.rf-site button[title="Add global comment"] {
+  display: none;
+}
+.rf-scope {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.rf-drafts {
+  margin-bottom: 14px;
+}
+.rf-drafts h2 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.rf-drafts h2 span {
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.rf-draft {
+  border-style: dashed;
+  border-color: var(--primary);
+}
+.rf-comment.rf-draft {
+  margin-top: 8px;
+  border-width: 0 0 0 2px;
+}
+.rf-draft-label {
+  display: inline-block;
+  margin: 0 0 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.rf-draft-actions {
+  margin-top: 6px;
+}
+.rf-on-page {
+  margin: 0 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
 .rf-document {
   min-width: 0;
   padding: 8px 12px 24px;
@@ -279,7 +351,8 @@ body {
   gap: 6px;
 }
 .rf-reply textarea,
-.rf-decide textarea {
+.rf-decide textarea,
+.rf-submit-text textarea {
   width: 100%;
   box-sizing: border-box;
   resize: vertical;
@@ -306,7 +379,17 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 10px;
-  align-items: start;
+  align-items: end;
+}
+.rf-draft-count {
+  margin: 0 0 6px;
+  color: var(--muted-foreground);
+}
+.rf-draft-count strong {
+  color: var(--foreground);
+}
+.rf-shell .rf-withdraw {
+  margin-left: 12px;
 }
 .rf-decide .rf-actions {
   justify-content: flex-start;
@@ -347,5 +430,9 @@ body {
   }
   .rf-decide {
     grid-template-columns: 1fr;
+  }
+  /* On a phone the review form follows the comments instead of covering the document. */
+  .rf-decisions {
+    position: static;
   }
 }
