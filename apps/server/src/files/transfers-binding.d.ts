@@ -11,4 +11,8 @@ interface Env {
   readonly TALKTO_R2_REGION?: string;
   readonly TALKTO_R2_ACCESS_KEY_ID?: string;
   readonly TALKTO_R2_SECRET_ACCESS_KEY?: string;
+  /** `true`: without S3 keys, the Worker serves transfer bytes through the binding itself. */
+  readonly TALKTO_TRANSFERS_SERVED?: string;
+  /** Lowers the served store's limit per object, in bytes. */
+  readonly TALKTO_TRANSFERS_SERVED_MAX_BYTES?: string;
 }

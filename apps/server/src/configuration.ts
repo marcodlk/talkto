@@ -2,6 +2,7 @@ import { Config, ConfigProvider, Effect, Option, Schema } from "effect";
 import * as M from "@talkto/api/models";
 import * as Access from "./access.js";
 import * as Actors from "./actors.js";
+import * as Served from "./files/served.js";
 
 const Origin = Schema.String.check(
   Schema.makeFilter((s) => {
@@ -142,6 +143,47 @@ export const r2Settings = (env: Env): R2Settings | null => {
         region: env.TALKTO_R2_REGION?.trim() || "auto",
       }
     : null;
+};
+/**
+ * How this deployment moves transfer bytes. `presigned`: agents reach the bucket over signed S3
+ * links. `served`: the runtime cannot presign (celld), so links point at this Worker, which
+ * moves the bytes through the binding (files/served.ts).
+ */
+export type TransferMode =
+  | { readonly kind: "presigned"; readonly settings: R2Settings }
+  | { readonly kind: "served"; readonly bucket: R2Bucket; readonly maxBytes: number };
+let servedLimitWarned = false;
+/**
+ * The served store's limit: `TALKTO_TRANSFERS_SERVED_MAX_BYTES` may lower the default, never
+ * raise it. Anything else turns transfers off and is logged once per isolate, by name only.
+ */
+const servedMaxBytes = (raw: string | undefined): number | null => {
+  if (raw === undefined || raw.trim() === "") return Served.defaultMaxBytes;
+  const value = /^\d{1,16}$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+  if (value > 0 && value <= Served.defaultMaxBytes) return value;
+  if (!servedLimitWarned)
+    console.warn(
+      `TalkTo file transfers are off: TALKTO_TRANSFERS_SERVED_MAX_BYTES must be a whole number of bytes from 1 to ${Served.defaultMaxBytes}.`,
+    );
+  servedLimitWarned = true;
+  return null;
+};
+/**
+ * The transfer store this deployment offers, or null for none. Signed S3 links win whenever they
+ * are fully configured, so a Cloudflare deployment never changes. Without them, a bound
+ * `TRANSFERS` bucket serves the bytes itself only on the explicit `TALKTO_TRANSFERS_SERVED=true`.
+ */
+export const transferMode = (env: Env): TransferMode | null => {
+  const settings = r2Settings(env);
+  if (settings !== null) return { kind: "presigned", settings };
+  if (env.TRANSFERS === undefined || env.TALKTO_TRANSFERS_SERVED?.trim() !== "true") return null;
+  const maxBytes = servedMaxBytes(env.TALKTO_TRANSFERS_SERVED_MAX_BYTES);
+  return maxBytes === null ? null : { kind: "served", bucket: env.TRANSFERS, maxBytes };
+};
+/** The largest object one transfer link writes, which the tool description names. */
+export const transferLimit = (env: Env) => {
+  const mode = transferMode(env);
+  return mode?.kind === "served" ? mode.maxBytes : M.maxTransferBytes;
 };
 const ArtifactsRemoteBase = Schema.String.check(
   Schema.makeFilter(

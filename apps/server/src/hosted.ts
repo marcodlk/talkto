@@ -5,6 +5,8 @@ import * as BoardSettings from "./board/settings.js";
 import { present } from "./present.js";
 import * as Signals from "./signals.js";
 import * as SignalGuard from "./signal-guard.js";
+import * as Served from "./files/served.js";
+import * as ServedHttp from "./files/served-http.js";
 import { describeFailure } from "./failure-log.js";
 import * as McpAuth from "./mcp-auth.js";
 import * as Browser from "./browser-auth.js";
@@ -394,6 +396,7 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
         BoardSettings.fromEnv(env),
         BoardSettings.memoryFromEnv(env),
         InvitesMcp.tools,
+        Configuration.transferLimit(env),
       ).then(finish),
     );
   }
@@ -593,6 +596,8 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
       capabilities(env),
       BoardSettings.fromEnv(env),
       BoardSettings.memoryFromEnv(env),
+      null,
+      Configuration.transferLimit(env),
     ).then(finish),
   );
 });
@@ -729,6 +734,11 @@ export function makeWorker(
                 meta,
               );
         }
+        // Served transfer links carry their own capability too: the signed token in the path.
+        if (url.pathname.startsWith(Served.pathPrefix))
+          return await ServedHttp.ingress(request, env, meta, (serverId) =>
+            run(SignalGuard.exists(env.PLATFORM, serverId)),
+          );
         // Signal links carry their own capability; they never reach the credential gate below.
         if (Signals.isSignalPath(url.pathname))
           return await Signals.ingress(

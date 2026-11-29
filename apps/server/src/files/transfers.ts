@@ -112,7 +112,11 @@ export interface TransferEntry extends Schema.Schema.Type<typeof TransferEntry> 
 export const TransferPosition = Schema.Struct({ expiresAt: M.Timestamp, id: M.TransferId });
 export interface TransferPosition extends Schema.Schema.Type<typeof TransferPosition> {}
 
-/** Application-owned port for transfer objects. Nothing here carries file bytes through TalkTo. */
+/**
+ * Application-owned port for transfer objects. The application only signs links and checks
+ * sizes; the bytes go over the links, straight to the bucket (r2.ts) or, where the runtime
+ * cannot presign, through this Worker's own route (served-http.ts), never through a tool call.
+ */
 export class TransferStore extends Context.Service<
   TransferStore,
   {

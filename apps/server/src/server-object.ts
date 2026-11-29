@@ -43,6 +43,7 @@ import * as FileBindings from "./files/bindings.js";
 import * as FileRevocation from "./files/revocation.js";
 import * as FileRepository from "./files/repository.js";
 import * as Transfers from "./files/transfers.js";
+import * as Served from "./files/served.js";
 import { capabilities } from "./capabilities.js";
 import * as Pool from "./files/pool.js";
 import * as Reads from "./reads.js";
@@ -71,6 +72,8 @@ import * as Prune from "./history/prune.js";
 import * as Archive from "./history/archive.js";
 
 const hourMillis = 3_600_000;
+/** Where the served store's link key lives in this object's storage. */
+const transferKeyName = "transferKey";
 /** One archived message per line, in the shape every message reader returns. */
 const encodeArchived = Schema.encodeSync(Schema.fromJsonString(M.Message));
 
@@ -104,6 +107,8 @@ export class TalkToServer extends DurableObject<Env> {
   private shareCost = Metering.singleUnit;
   private files = Files.unavailable;
   private transfers = Transfers.unavailable;
+  /** The served store's link key, read once and created by the first link signed (files/served.ts). */
+  private transferKeyText: Promise<string> | null = null;
   /** Swarm memory's Git store, chosen at composition: Artifacts, or none (memory/bindings.ts). */
   private memoryStore: MemoryModel.Repositories["Service"] = MemoryModel.unavailable;
   /** One memory head check, provision or sweep at a time on this object. */
@@ -321,7 +326,7 @@ export class TalkToServer extends DurableObject<Env> {
             const origin = yield* Configuration.readOrigin(env);
             this.agentOwnership = yield* Configuration.readAgentOwnership(env);
             this.files = yield* this.configureFiles(env);
-            this.transfers = FileBindings.configureTransfers(env);
+            this.transfers = FileBindings.configureTransfers(env, origin, () => this.signingKey());
             const readSettings = yield* Reads.read(env).pipe(
               Effect.mapError(
                 () =>
@@ -1783,6 +1788,36 @@ export class TalkToServer extends DurableObject<Env> {
    * Answer a hook's signal link check. The Worker routes these without a credential; the link's
    * secret is checked here, against its stored hash, and its grant is re-checked on every read.
    */
+  /**
+   * The key this server signs served transfer links with, for the Worker's public route; null
+   * while no link was ever signed, or once the server is being deleted.
+   */
+  async transferKey(): Promise<string | null> {
+    return this.operation(
+      async () => {
+        if (this.transferKeyText !== null) return this.transferKeyText;
+        const stored = await this.ctx.storage.get<string>(transferKeyName);
+        if (stored === undefined) return null;
+        this.transferKeyText ??= Promise.resolve(stored);
+        return stored;
+      },
+      () => null,
+    );
+  }
+  /** The link key, created and stored once; one promise per object keeps two signers on one key. */
+  private signingKey(): Promise<string> {
+    this.transferKeyText ??= (async () => {
+      const stored = await this.ctx.storage.get<string>(transferKeyName);
+      if (stored !== undefined) return stored;
+      const made = Served.newKey();
+      await this.ctx.storage.put(transferKeyName, made);
+      return made;
+    })().catch((cause: unknown) => {
+      this.transferKeyText = null;
+      throw cause;
+    });
+    return this.transferKeyText;
+  }
   async checkSignal(request: Signals.Request): Promise<Signals.Answer> {
     return this.operation(
       () => this.signal(request),

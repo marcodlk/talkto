@@ -4,6 +4,8 @@ import * as Mcp from "./mcp.js";
 import * as BoardSettings from "./board/settings.js";
 import * as McpEvents from "./wakes/mcp-events.js";
 import * as Signals from "./signals.js";
+import * as Served from "./files/served.js";
+import * as ServedHttp from "./files/served-http.js";
 import { OpenApi } from "effect/unstable/httpapi";
 import { Api } from "@talkto/api/api";
 import * as Configuration from "./configuration.js";
@@ -68,6 +70,18 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
         return new Response(guide, { headers: { "content-type": "text/markdown; charset=utf-8" } });
       if (request.method === "GET" && url.pathname === "/openapi.json")
         return Response.json(OpenApi.fromApi(Api));
+      // Served transfer links carry their own capability, and reach only the configured server.
+      if (url.pathname.startsWith(Served.pathPrefix)) {
+        const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
+        if (Result.isFailure(local))
+          return Responses.failure(503, "configuration_unavailable", local.failure.message, meta);
+        return ServedHttp.ingress(
+          request,
+          env,
+          Responses.metadata(local.success.origin),
+          async (serverId) => serverId === local.success.serverId,
+        );
+      }
       // Signal links carry their own capability and reach only the configured local server.
       if (Signals.isSignalPath(url.pathname)) {
         const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
@@ -258,6 +272,8 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
           capabilities(env),
           BoardSettings.fromEnv(env),
           BoardSettings.memoryFromEnv(env),
+          null,
+          Configuration.transferLimit(env),
         );
       }
       const forwarded = new Request(url, { method: request.method, headers, body });
