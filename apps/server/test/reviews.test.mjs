@@ -754,11 +754,21 @@ test("an HTML site is published, read and served from its signed address with a 
   });
   assert.equal(kept.status, 200);
   const frameUrl = new URL((await kept.json()).url);
-  assert.equal(frameUrl.pathname, `${base.pathname}setup.html`);
-  const frame = await s.x.raw(`${frameUrl.pathname}${frameUrl.search}`);
-  assert.ok((await frame.text()).includes("with the annotation bridge"));
-  assert.ok(csp(frame).includes("connect-src 'none'"));
-  const gone = await s.x.raw(`${frameUrl.pathname}?frame=${"x".repeat(24)}`);
+  // The document's ID is in the path, beside the token, so the page's own query and a reload
+  // with another one keep it; its relative files resolve below the same folder.
+  assert.equal(frameUrl.search, "");
+  const frameId = /~([A-Za-z0-9_-]{24})\/setup\.html$/u.exec(frameUrl.pathname)?.[1];
+  assert.ok(frameId !== undefined, frameUrl.pathname);
+  assert.equal(frameUrl.pathname, `${base.pathname.slice(0, -1)}~${frameId}/setup.html`);
+  for (const search of ["", "?tab=2", "?q=redis&page=3"]) {
+    const frame = await s.x.raw(`${frameUrl.pathname}${search}`);
+    assert.ok((await frame.text()).includes("with the annotation bridge"), search);
+    assert.ok(csp(frame).includes("connect-src 'none'"));
+  }
+  const style = await s.x.raw(frameUrl.pathname.replace(/setup\.html$/u, "style.css"));
+  assert.equal(style.status, 200);
+  assert.equal(style.headers.get("content-type"), "text/css; charset=utf-8");
+  const gone = await s.x.raw(frameUrl.pathname.replace(frameId, "x".repeat(24)));
   assert.ok((await gone.text()).includes("/v1/review-files/frame-gone.js"));
   const forgedFrame = await s.x.raw(
     `${swap(`${version}.${expires}.${"A".repeat(22)}`)}setup.html`,

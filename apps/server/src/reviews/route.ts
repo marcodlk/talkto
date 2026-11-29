@@ -12,8 +12,10 @@ import * as ReviewSettings from "./settings.js";
 
   - GET a file: its bytes, or 403 for a forged or expired token, 404 for a path the version lacks.
   - POST to a page: keep the document the viewer built for it and answer `{ url }`, the address
-    that serves it (`?frame=<id>` below the page, so its relative files resolve).
-  - GET a page with `?frame=<id>`: that document, or a page asking the viewer for a new one.
+    that serves it: the same path with the document's ID beside the token (`<token>~<id>`), so its
+    relative files resolve beside it and the page's own query, which a reload replaces, keeps it.
+  - GET a page below `<token>~<id>`: that document, whatever the query, or a page asking the
+    viewer for a new one. Any other file below it is the version's file.
 */
 
 /** The server object's side of the route. */
@@ -102,7 +104,9 @@ export const serve = async (
           head,
         )
       : refusal(405, "Method not allowed.", head);
-  const [serverPart, reviewPart, token, ...segments] = rest.split("/");
+  const [serverPart, reviewPart, tokenPart, ...segments] = rest.split("/");
+  // `<token>~<frame id>`: the address of a document the viewer built (`keepReviewFrame`).
+  const [token, frame, ...extra] = (tokenPart ?? "").split("~");
   let path: string;
   try {
     path = segments.map((segment) => decodeURIComponent(segment)).join("/");
@@ -116,29 +120,31 @@ export const serve = async (
     serverId._tag === "None" ||
     reviewId._tag === "None" ||
     filePath._tag === "None" ||
-    token === undefined
+    token === undefined ||
+    extra.length > 0 ||
+    (frame !== undefined && !/^[A-Za-z0-9_-]{24}$/u.test(frame))
   )
     return refusal(404, "Not found.", head);
   const target: FileRequest = { reviewId: reviewId.value, token, path: filePath.value };
   const server = holder(serverId.value);
   if (request.method === "POST") {
+    if (frame !== undefined) return refusal(405, "Method not allowed.", false);
     const document = await readDocument(request);
     if (document === null) return refusal(413, "The page is too large to show.", false);
     const id = await server.keepReviewFrame(target, document);
     if (id === null) return refusal(403, "This address is not valid.", false);
     return respond(
       200,
-      JSON.stringify({ url: `${url.origin}${url.pathname}?frame=${id}` }),
+      JSON.stringify({
+        url: `${url.origin}${Files.routePrefix}${serverPart}/${reviewPart}/${token}~${id}/${segments.join("/")}`,
+      }),
       { "content-type": "application/json", "cache-control": "no-store" },
       false,
     );
   }
   if (!get) return refusal(405, "Method not allowed.", head);
-  const frame = url.searchParams.get("frame");
-  if (frame !== null) {
-    const html = /^[A-Za-z0-9_-]{24}$/u.test(frame)
-      ? await server.reviewFrame(target, frame)
-      : null;
+  if (frame !== undefined && RV.isPage(filePath.value)) {
+    const html = await server.reviewFrame(target, frame);
     return respond(
       200,
       html ?? Files.frameGonePage,
