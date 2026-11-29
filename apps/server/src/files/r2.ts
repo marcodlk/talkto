@@ -53,8 +53,11 @@ const retryRead = <A, E, R>(read: Effect.Effect<A, E, R>) =>
 export const make = (settings: R2Settings) => {
   const { bucket, objectBase, accessKeyId, secretAccessKey, region } = settings;
   const client = new AwsClient({ service: "s3", region, accessKeyId, secretAccessKey });
-  const link = (key: string, query: string, seconds: number = Transfers.linkSeconds) =>
-    `${objectBase}/${key}?X-Amz-Expires=${seconds}${query}`;
+  const link = (
+    object: Transfers.TransferObject,
+    query: string,
+    seconds: number = Transfers.linkSeconds,
+  ) => `${objectBase}/${Transfers.objectKey(object)}?X-Amz-Expires=${seconds}${query}`;
   const sign = (operation: string, url: string, init: RequestInit) =>
     Effect.tryPromise({
       try: () =>
@@ -66,17 +69,17 @@ export const make = (settings: R2Settings) => {
   const removeKeys = (operation: string, keys: ReadonlyArray<string>) =>
     Effect.tryPromise({ try: () => bucket.delete([...keys]), catch: failure(operation) });
   return Transfers.TransferStore.of({
-    uploadUrl: (key, bytes) =>
-      sign("uploadUrl", link(key, ""), {
+    uploadUrl: (object, bytes) =>
+      sign("uploadUrl", link(object, ""), {
         method: "PUT",
         headers: { "content-length": String(bytes), "if-none-match": "*" },
       }),
     // `attachment` keeps a leaked link from ever rendering as a hosted page.
-    downloadUrl: (key, options = {}) =>
+    downloadUrl: (object, options = {}) =>
       sign(
         "downloadUrl",
         link(
-          key,
+          object,
           `&response-content-disposition=${encodeURIComponent(
             options.fileName === undefined ? "attachment" : Transfers.attachment(options.fileName),
           )}`,

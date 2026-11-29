@@ -1038,10 +1038,15 @@ export const verifyUpload = Effect.fn("TalkTo.verifyUpload")(function* (
   record: Transfers.TransferRecord,
 ) {
   const expected = [
-    { key: Transfers.payloadKey(serverId, record.id), bytes: record.bytes },
+    { key: Transfers.objectKey(Transfers.payload(serverId, record.id)), bytes: record.bytes },
     ...(record.manifestBytes === null
       ? []
-      : [{ key: Transfers.manifestKey(serverId, record.id), bytes: record.manifestBytes }]),
+      : [
+          {
+            key: Transfers.objectKey(Transfers.manifest(serverId, record.id)),
+            bytes: record.manifestBytes,
+          },
+        ]),
   ];
   for (const object of expected) {
     const size = yield* transfers.size(object.key).pipe(Effect.mapError(filesFailure));
@@ -2241,13 +2246,13 @@ export const layer = Layer.effect(
           yield* run(access, "prepareTransfer.pooled", (tx) => tx.confirmTransferPool(record.id));
         }
         const uploadUrl = yield* transfers
-          .uploadUrl(Transfers.payloadKey(access.serverId, record.id), record.bytes)
+          .uploadUrl(Transfers.payload(access.serverId, record.id), record.bytes)
           .pipe(Effect.mapError(filesFailure));
         const manifestUploadUrl =
           record.manifestBytes === null
             ? null
             : yield* transfers
-                .uploadUrl(Transfers.manifestKey(access.serverId, record.id), record.manifestBytes)
+                .uploadUrl(Transfers.manifest(access.serverId, record.id), record.manifestBytes)
                 .pipe(Effect.mapError(filesFailure));
         return empty<Agent.TransferUpload>({
           transferId: record.id,
@@ -2328,7 +2333,7 @@ export const layer = Layer.effect(
         );
         if (at > record.expiresAt) return yield* transferExpired();
         const url = yield* transfers
-          .downloadUrl(Transfers.payloadKey(access.serverId, record.id))
+          .downloadUrl(Transfers.payload(access.serverId, record.id))
           .pipe(Effect.mapError(filesFailure));
         // Recorded after signing, so a failed signature leaves no false receipt.
         yield* run(access, "fetchTransfer.record", (tx) =>
@@ -2354,7 +2359,7 @@ export const layer = Layer.effect(
         const fileListUrl =
           record.kind === "folder" && !expired
             ? yield* transfers
-                .downloadUrl(Transfers.manifestKey(access.serverId, record.id))
+                .downloadUrl(Transfers.manifest(access.serverId, record.id))
                 .pipe(Effect.mapError(filesFailure))
             : null;
         return empty<Agent.TransferStatus>({
@@ -2419,7 +2424,7 @@ export const layer = Layer.effect(
         if (at > record.expiresAt) return yield* transferExpired();
         const fileName = Transfers.downloadName(record);
         const url = yield* transfers
-          .downloadUrl(Transfers.payloadKey(access.serverId, record.id), {
+          .downloadUrl(Transfers.payload(access.serverId, record.id), {
             fileName,
             seconds: Transfers.personLinkSeconds,
           })

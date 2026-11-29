@@ -32,12 +32,30 @@ export const attachment = (fileName: string) =>
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   )}`;
 
+/** A transfer's two objects: the file or packed folder, and a folder's plain-text file list. */
+export const ObjectPart = Schema.Literals(["payload", "manifest"]);
+export type ObjectPart = typeof ObjectPart.Type;
+/** One stored object, named by what owns it; a link opens exactly one. */
+export interface TransferObject {
+  readonly serverId: M.ServerId;
+  readonly transferId: M.TransferId;
+  readonly part: ObjectPart;
+}
 /** The object holding the file or the packed folder. */
-export const payloadKey = (serverId: M.ServerId, id: M.TransferId) =>
-  `${serverPrefix(serverId)}${id}/payload`;
+export const payload = (serverId: M.ServerId, transferId: M.TransferId): TransferObject => ({
+  serverId,
+  transferId,
+  part: "payload",
+});
 /** The object holding a folder's plain-text file list. */
-export const manifestKey = (serverId: M.ServerId, id: M.TransferId) =>
-  `${serverPrefix(serverId)}${id}/manifest`;
+export const manifest = (serverId: M.ServerId, transferId: M.TransferId): TransferObject => ({
+  serverId,
+  transferId,
+  part: "manifest",
+});
+/** The bucket key of one object. */
+export const objectKey = (object: TransferObject) =>
+  `${serverPrefix(object.serverId)}${object.transferId}/${object.part}`;
 /** Every object a server owns, so deleting the server can remove them all. */
 export const serverPrefix = (serverId: M.ServerId) => `r30/${serverId}/`;
 
@@ -87,11 +105,14 @@ export interface TransferPosition extends Schema.Schema.Type<typeof TransferPosi
 export class TransferStore extends Context.Service<
   TransferStore,
   {
-    /** A link that writes exactly `bytes` to `key`, once. */
-    readonly uploadUrl: (key: string, bytes: number) => Effect.Effect<string, Model.Failure>;
-    /** A link that reads `key` as an attachment. */
+    /** A link that writes exactly `bytes` to `object`, once. */
+    readonly uploadUrl: (
+      object: TransferObject,
+      bytes: number,
+    ) => Effect.Effect<string, Model.Failure>;
+    /** A link that reads `object` as an attachment. */
     readonly downloadUrl: (
-      key: string,
+      object: TransferObject,
       options?: DownloadOptions,
     ) => Effect.Effect<string, Model.Failure>;
     /** The stored size of `key`, or null when nothing was uploaded. */

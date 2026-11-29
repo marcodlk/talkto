@@ -210,8 +210,8 @@ export class TalkToServer extends DurableObject<Env> {
     const transferStore = Layer.succeed(
       Transfers.TransferStore,
       Transfers.TransferStore.of({
-        uploadUrl: (key, bytes) => this.transfers.uploadUrl(key, bytes),
-        downloadUrl: (key, options) => this.transfers.downloadUrl(key, options),
+        uploadUrl: (object, bytes) => this.transfers.uploadUrl(object, bytes),
+        downloadUrl: (object, options) => this.transfers.downloadUrl(object, options),
         size: (key) => this.transfers.size(key),
         remove: (keys) => this.transfers.remove(keys),
         removePrefix: (prefix) => this.transfers.removePrefix(prefix),
