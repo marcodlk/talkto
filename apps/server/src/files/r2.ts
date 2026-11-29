@@ -51,8 +51,8 @@ const retryRead = <A, E, R>(read: Effect.Effect<A, E, R>) =>
  * only the declared size, and only once.
  */
 export const make = (settings: R2Settings) => {
-  const { bucket, objectBase, accessKeyId, secretAccessKey } = settings;
-  const client = new AwsClient({ service: "s3", region: "auto", accessKeyId, secretAccessKey });
+  const { bucket, objectBase, accessKeyId, secretAccessKey, region } = settings;
+  const client = new AwsClient({ service: "s3", region, accessKeyId, secretAccessKey });
   const link = (key: string, query: string, seconds: number = Transfers.linkSeconds) =>
     `${objectBase}/${key}?X-Amz-Expires=${seconds}${query}`;
   const sign = (operation: string, url: string, init: RequestInit) =>

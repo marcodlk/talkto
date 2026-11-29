@@ -88,6 +88,8 @@ export interface R2Settings {
   readonly objectBase: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
+  /** The SigV4 region links are signed for: `TALKTO_R2_REGION`, else R2's `auto`. */
+  readonly region: string;
 }
 /** An https address with no trailing slash, query or fragment, so `<base>/<key>?…` stays one URL. */
 const validObjectBase = (base: string) =>
@@ -132,7 +134,13 @@ export const r2Settings = (env: Env): R2Settings | null => {
   } = env;
   const base = objectBase(env);
   return bucket && base && accessKeyId && secretAccessKey
-    ? { bucket, objectBase: base, accessKeyId, secretAccessKey }
+    ? {
+        bucket,
+        objectBase: base,
+        accessKeyId,
+        secretAccessKey,
+        region: env.TALKTO_R2_REGION?.trim() || "auto",
+      }
     : null;
 };
 const ArtifactsRemoteBase = Schema.String.check(

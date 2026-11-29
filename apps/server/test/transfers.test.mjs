@@ -148,6 +148,16 @@ test("another S3-compatible store signs links at its own address", async (t) => 
   assert.ok(url.searchParams.get("X-Amz-Signature"));
 });
 
+test("links are signed for R2's auto region unless another is configured", async (t) => {
+  const scope = async (options) => {
+    const s = await setup(t, options);
+    const { data } = await s.prepare();
+    return new URL(data.uploadUrl).searchParams.get("X-Amz-Credential").split("/").slice(2, 4);
+  };
+  assert.deepEqual(await scope({}), ["auto", "s3"]);
+  assert.deepEqual(await scope({ transferRegion: "eu-central-1" }), ["eu-central-1", "s3"]);
+});
+
 test("a malformed store address turns transfers off and is logged once, by name only", async (t) => {
   const Configuration = await load("../src/configuration.ts");
   const warn = t.mock.method(console, "warn", () => undefined);
