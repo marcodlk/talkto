@@ -24,6 +24,6 @@ export const configureTransfers = (env: Env, origin: string) => {
   const mode = Configuration.transferMode(env);
   if (mode === null) return Transfers.unavailable;
   return mode.kind === "presigned"
-    ? R2.make(mode.settings)
+    ? R2.make(mode.settings, mode.maxBytes)
     : Served.make({ bucket: mode.bucket, keys: mode.keys, origin, maxBytes: mode.maxBytes });
 };

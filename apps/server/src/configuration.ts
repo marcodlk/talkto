@@ -150,7 +150,7 @@ export const r2Settings = (env: Env): R2Settings | null => {
  * moves the bytes through the binding (files/served.ts).
  */
 export type TransferMode =
-  | { readonly kind: "presigned"; readonly settings: R2Settings }
+  | { readonly kind: "presigned"; readonly settings: R2Settings; readonly maxBytes: number }
   | {
       readonly kind: "served";
       readonly bucket: R2Bucket;
@@ -181,7 +181,7 @@ const servedMaxBytes = (raw: string | undefined): number | null => {
  */
 export const transferMode = (env: Env): TransferMode | null => {
   const settings = r2Settings(env);
-  if (settings !== null) return { kind: "presigned", settings };
+  if (settings !== null) return { kind: "presigned", settings, maxBytes: M.maxTransferBytes };
   if (env.TRANSFERS === undefined || env.TALKTO_TRANSFERS_SERVED?.trim() !== "true") return null;
   const keys = Served.serverKeys(env.TALKTO_TRANSFER_KEY);
   if (keys === null) {
@@ -195,11 +195,11 @@ export const transferMode = (env: Env): TransferMode | null => {
   const maxBytes = servedMaxBytes(env.TALKTO_TRANSFERS_SERVED_MAX_BYTES);
   return maxBytes === null ? null : { kind: "served", bucket: env.TRANSFERS, keys, maxBytes };
 };
-/** The largest object one transfer link writes, which the tool description names. */
-export const transferLimit = (env: Env) => {
-  const mode = transferMode(env);
-  return mode?.kind === "served" ? mode.maxBytes : M.maxTransferBytes;
-};
+/**
+ * The largest object one transfer link writes: the store's own limit (files/bindings.ts), which
+ * the tool description names. With no store the tool is not offered, so the default stands.
+ */
+export const transferLimit = (env: Env) => transferMode(env)?.maxBytes ?? M.maxTransferBytes;
 const ArtifactsRemoteBase = Schema.String.check(
   Schema.makeFilter(
     (s) => {

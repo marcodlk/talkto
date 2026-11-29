@@ -1,6 +1,5 @@
 import { AwsClient } from "aws4fetch";
 import { Effect, Schedule, Schema } from "effect";
-import * as M from "@talkto/api/models";
 import type { R2Settings } from "../configuration.js";
 import * as Telemetry from "../telemetry.js";
 import * as Model from "./model.js";
@@ -83,7 +82,7 @@ export const objects = (bucket: R2Bucket) => {
  * limited to this bucket. An upload link signs the size and `If-None-Match: *`, so it writes
  * only the declared size, and only once.
  */
-export const make = (settings: R2Settings) => {
+export const make = (settings: R2Settings, maxBytes: number) => {
   const { bucket, objectBase, accessKeyId, secretAccessKey, region } = settings;
   const client = new AwsClient({ service: "s3", region, accessKeyId, secretAccessKey });
   const link = (
@@ -119,6 +118,6 @@ export const make = (settings: R2Settings) => {
         { method: "GET" },
       ),
     ...objects(bucket),
-    maxBytes: Effect.succeed(M.maxTransferBytes),
+    maxBytes: Effect.succeed(maxBytes),
   });
 };

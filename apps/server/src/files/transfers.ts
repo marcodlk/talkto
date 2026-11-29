@@ -135,7 +135,7 @@ export class TransferStore extends Context.Service<
     readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, Model.Failure>;
     readonly removePrefix: (prefix: string) => Effect.Effect<void, Model.Failure>;
     /** The largest object one link may write; `prepare_transfer` refuses anything larger. */
-    readonly maxBytes: Effect.Effect<number>;
+    readonly maxBytes: Effect.Effect<number, Model.Failure>;
   }
 >()("@talkto/files/TransferStore") {}
 const absent = () =>
@@ -151,5 +151,5 @@ export const unavailable = TransferStore.of({
   size: absent,
   remove: absent,
   removePrefix: absent,
-  maxBytes: Effect.succeed(0),
+  maxBytes: absent(),
 });
