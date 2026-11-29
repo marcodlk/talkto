@@ -56,10 +56,102 @@ const release = async (lease: Leases, attempt: string): Promise<Served.Claim> =>
       await pause(200);
     }
 };
-/** What a running upload learned about its lease: null while it still holds it. */
-interface Hold {
-  lost: Exclude<Served.Claim, "held"> | null;
+/** No byte moving in either direction for this long ends an upload, so a stuck store cannot hold it. */
+export const idleMillis = 60_000;
+/** After an upload stops, how long its bucket write may take to give up before its key is deleted. */
+const settleMillis = 5_000;
+/** Why an upload stopped before its object was stored: the side that gave out first. */
+type Stop =
+  | { readonly by: "client"; readonly cause?: unknown }
+  | { readonly by: "store"; readonly cause: unknown }
+  | { readonly by: "stalled" }
+  | { readonly by: "lease"; readonly claim: Exclude<Served.Claim, "held"> };
+/** One upload's progress: the bytes that arrived, whether the body ended, and why it stopped. */
+interface Progress {
+  received: number;
+  ended: boolean;
+  stop: Stop | null;
 }
+/**
+ * Stream `body` into the bucket under `key`, renewing the lease as it goes. Each failure is
+ * pinned on its side as it happens: a body that breaks off, ends short or runs long is the
+ * client's; a rejected or refused bucket write is the store's. No progress for `idle` stops the
+ * upload as stalled, and a renewal that is refused or unanswered stops it inside its lease.
+ */
+const write = async (
+  body: ReadableStream<Uint8Array>,
+  bucket: R2Bucket,
+  key: string,
+  bytes: number,
+  renew: () => Promise<Served.Claim>,
+  idle: number,
+): Promise<Progress> => {
+  const progress: Progress = { received: 0, ended: false, stop: null };
+  const exact = new FixedLengthStream(bytes);
+  const writer = exact.writable.getWriter();
+  const reader = body.getReader();
+  const { promise: halted, resolve: halt } = Promise.withResolvers<void>();
+  const stop = (why: Stop) => {
+    if (progress.stop !== null) return;
+    progress.stop = why;
+    halt();
+    reader.cancel().catch(() => undefined);
+    writer.abort(new Error(`The upload stopped: ${why.by}.`)).catch(() => undefined);
+  };
+  let quiet = setTimeout(() => stop({ by: "stalled" }), idle);
+  const moved = () => {
+    clearTimeout(quiet);
+    quiet = setTimeout(() => stop({ by: "stalled" }), idle);
+  };
+  const renewals = setInterval(() => {
+    within(renew(), renewTimeoutMillis).then(
+      (claim) => claim === "held" || stop({ by: "lease", claim }),
+      () => stop({ by: "lease", claim: "lost" }),
+    );
+  }, Served.renewMillis);
+  const pump = async () => {
+    for (;;) {
+      let next: ReadableStreamReadResult<Uint8Array>;
+      try {
+        next = await reader.read();
+      } catch (cause) {
+        return stop({ by: "client", cause });
+      }
+      if (progress.stop !== null) return;
+      if (next.done) {
+        progress.ended = true;
+        if (progress.received !== bytes) return stop({ by: "client" });
+        try {
+          await writer.close();
+        } catch (cause) {
+          stop({ by: "store", cause });
+        }
+        return;
+      }
+      progress.received += next.value.byteLength;
+      if (progress.received > bytes) return stop({ by: "client" });
+      moved();
+      try {
+        await writer.write(next.value);
+      } catch (cause) {
+        return stop({ by: "store", cause });
+      }
+      moved();
+    }
+  };
+  const stored = bucket
+    .put(key, exact.readable, { httpMetadata: { contentType: "application/octet-stream" } })
+    .then(
+      () => undefined,
+      (cause: unknown) => stop({ by: "store", cause }),
+    );
+  await Promise.race([Promise.all([pump(), stored]), halted]);
+  clearTimeout(quiet);
+  clearInterval(renewals);
+  // A write that was told to stop usually gives up at once; a stuck one is not waited for long.
+  if (progress.stop !== null) await within(stored, settleMillis).catch(() => undefined);
+  return progress;
+};
 const unavailable = (meta: Envelope.Meta, cause?: unknown) =>
   Responses.failure(
     503,
@@ -75,15 +167,17 @@ const unavailable = (meta: Envelope.Meta, cause?: unknown) =>
  * meanwhile, and renews it while the body streams into the bucket through a `FixedLengthStream`,
  * which fails on one byte more or fewer. A failed write deletes what it wrote before it lets go
  * of the lease, so the sender can run the same link again; a write whose lease was lost or
- * closed by the server's deletion deletes its object even when it arrived whole.
+ * closed by the server's deletion deletes its object even when it arrived whole. Only a body the
+ * client cut short or overran answers 400; a store that failed answers 503, which curl retries.
  */
-const upload = async (
+export const upload = async (
   request: Request,
   bucket: R2Bucket,
   key: string,
   bytes: number,
   lease: Leases,
   meta: Envelope.Meta,
+  idle = idleMillis,
 ) => {
   const declared = request.headers.get("content-length");
   if (declared === null)
@@ -125,57 +219,35 @@ const upload = async (
       meta,
     );
   }
-  const halt = new AbortController();
-  const claim: Hold = { lost: null };
-  const lose = (why: Exclude<Served.Claim, "held">) => {
-    claim.lost ??= why;
-    halt.abort();
-  };
-  const renewals = setInterval(() => {
-    within(lease.renew(attempt), renewTimeoutMillis).then(
-      (answer) => answer === "held" || lose(answer),
-      () => lose("lost"),
-    );
-  }, Served.renewMillis);
-  let received = 0;
-  let ended = false;
-  const counted = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      received += chunk.byteLength;
-      controller.enqueue(chunk);
-    },
-    flush() {
-      ended = true;
-    },
-  });
-  const exact = new FixedLengthStream(bytes);
-  const [sent, stored] = await Promise.allSettled([
-    (request.body ?? new Blob([]).stream())
-      .pipeThrough(counted)
-      .pipeTo(exact.writable, { signal: halt.signal }),
-    bucket.put(key, exact.readable, { httpMetadata: { contentType: "application/octet-stream" } }),
-  ]);
-  clearInterval(renewals);
-  if (sent.status === "fulfilled" && stored.status === "fulfilled" && claim.lost === null) {
+  const progress = await write(
+    request.body ?? new Blob([]).stream(),
+    bucket,
+    key,
+    bytes,
+    () => lease.renew(attempt),
+    idle,
+  );
+  let { stop } = progress;
+  if (stop === null) {
     const kept = await release(lease, attempt);
     if (kept === "held") return new Response(null, { status: 200 });
-    claim.lost = kept;
+    stop = { by: "lease", claim: kept };
   }
   await bucket.delete(key).catch(() => undefined);
   await release(lease, attempt);
-  if (claim.lost === "closed") return notFound(meta);
-  if (claim.lost === "lost" || (ended && received === bytes))
-    return Responses.failure(
-      503,
-      "storage_unavailable",
-      "The upload could not be stored. Run the same upload again.",
+  if (stop.by === "lease" && stop.claim === "closed") return notFound(meta);
+  if (stop.by === "client")
+    return invalid(
+      400,
+      `The upload was ${progress.ended ? "" : "cut off at "}${progress.received} bytes, not the ${bytes} this link takes, and nothing was kept. Run the upload again.`,
       meta,
-      stored.status === "rejected" ? stored.reason : undefined,
     );
-  return invalid(
-    400,
-    `The upload was ${ended ? "" : "cut off at "}${received} bytes, not the ${bytes} this link takes, and nothing was kept. Run the upload again.`,
+  return Responses.failure(
+    503,
+    "storage_unavailable",
+    "The upload could not be stored. Run the same upload again.",
     meta,
+    stop.by === "store" ? stop.cause : undefined,
   );
 };
 
