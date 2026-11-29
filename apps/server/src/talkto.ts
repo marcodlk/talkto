@@ -375,6 +375,7 @@ export interface Interface {
     | E.IdempotencyConflict
     | E.StoragePoolFull
     | E.TransferExpired
+    | E.InvalidInput
   >;
   /** Check the upload arrived at its declared size, then post the offer as a metered message. */
   readonly completeTransfer: (
@@ -2177,6 +2178,11 @@ export const layer = Layer.effect(
         return empty<Agent.PackCommand>({ command: TransferProcedure.packCommand() });
       }),
       prepareTransfer: Effect.fn("TalkTo.prepareTransfer")(function* (access, input) {
+        const maxBytes = yield* transfers.maxBytes;
+        if (input.bytes > maxBytes)
+          return yield* new E.InvalidInput({
+            message: `This deployment takes at most ${maxBytes} bytes (${Transfers.describeBytes(maxBytes)}) per file or packed folder; this one is ${input.bytes} bytes. Send something smaller, or split it into several transfers.`,
+          });
         const newId = M.TransferId.make(yield* ids.uuid());
         const at = yield* now;
         const uploadExpiresAt = secondsAfter(at, Transfers.linkSeconds);

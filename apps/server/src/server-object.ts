@@ -215,6 +215,7 @@ export class TalkToServer extends DurableObject<Env> {
         size: (key) => this.transfers.size(key),
         remove: (keys) => this.transfers.remove(keys),
         removePrefix: (prefix) => this.transfers.removePrefix(prefix),
+        maxBytes: Effect.suspend(() => this.transfers.maxBytes),
       }),
     );
     // Swarm memory shares the server's storage, meter, watches and budgets (memory/service.ts).

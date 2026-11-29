@@ -9,6 +9,17 @@ export const linkSeconds = 60 * 60;
 /** How long a person's dashboard download link stays usable; the browser starts it at once. */
 export const personLinkSeconds = 5 * 60;
 
+/**
+ * A size as the tool description and refusals state it, rounded down so it never promises more
+ * than the store takes: `4.99 GiB`, `1023 MiB`.
+ */
+export const describeBytes = (bytes: number) =>
+  bytes >= 2 ** 30
+    ? `${Math.floor((bytes / 2 ** 30) * 100) / 100} GiB`
+    : bytes >= 2 ** 20
+      ? `${Math.floor(bytes / 2 ** 20)} MiB`
+      : `${bytes} bytes`;
+
 /** How one download link is signed; agents' links keep the defaults. */
 export interface DownloadOptions {
   /** Link lifetime; `linkSeconds` when absent. */
@@ -119,6 +130,8 @@ export class TransferStore extends Context.Service<
     readonly size: (key: string) => Effect.Effect<number | null, Model.Failure>;
     readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, Model.Failure>;
     readonly removePrefix: (prefix: string) => Effect.Effect<void, Model.Failure>;
+    /** The largest object one link may write; `prepare_transfer` refuses anything larger. */
+    readonly maxBytes: Effect.Effect<number>;
   }
 >()("@talkto/files/TransferStore") {}
 const absent = () =>
@@ -134,4 +147,5 @@ export const unavailable = TransferStore.of({
   size: absent,
   remove: absent,
   removePrefix: absent,
+  maxBytes: Effect.succeed(0),
 });

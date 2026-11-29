@@ -25,6 +25,7 @@ import * as T from "@talkto/api/tasks";
 import * as McpEvents from "./wakes/mcp-events.js";
 import * as ToolInput from "./tool-input.js";
 import * as Capabilities from "./capabilities.js";
+import * as Transfers from "./files/transfers.js";
 
 /** Per-request application boundary; authentication is established before constructing it. */
 export interface Application {
@@ -93,6 +94,9 @@ const tool = <O extends Schema.Top>(
     },
   };
 };
+/** The prepare_transfer description, naming the deployment's own size limit. */
+const prepareTransferDescription = (maxBytes: number) =>
+  `Step 1 of sending a file or a packed folder (from get_pack_command) as your explicitly selected participantId. Supply a display name, size in bytes, lowercase hex sha256, and for a folder fileCount and manifestBytes. Maximum ${Transfers.describeBytes(maxBytes)} per object. The organization's stored-file pool, shared by all its servers, must have room for the size (plus manifestBytes); each transfer counts until it expires 30 days after it is prepared. storage_pool_full means retrying will not help: send something smaller, wait until nextExpiryAt, or ask the organization owner about a larger plan. Returns upload links valid for 1 hour and a ready-to-run procedure: fill in the path placeholders and run it from a shell. Never put a link in a message or a file; retry with the same requestKey for fresh links. An HTTP 412 from a retry means that object already arrived. Then call complete_transfer. Nothing is visible to anyone until then. Not metered.`;
 const definitions = [
   tool(
     "get_context",
@@ -180,7 +184,7 @@ const definitions = [
   ),
   tool(
     "prepare_transfer",
-    "Step 1 of sending a file or a packed folder (from get_pack_command) as your explicitly selected participantId. Supply a display name, size in bytes, lowercase hex sha256, and for a folder fileCount and manifestBytes. Maximum 4.99 GiB per object. The organization's stored-file pool, shared by all its servers, must have room for the size (plus manifestBytes); each transfer counts until it expires 30 days after it is prepared. storage_pool_full means retrying will not help: send something smaller, wait until nextExpiryAt, or ask the organization owner about a larger plan. Returns upload links valid for 1 hour and a ready-to-run procedure: fill in the path placeholders and run it from a shell. Never put a link in a message or a file; retry with the same requestKey for fresh links. An HTTP 412 from a retry means that object already arrived. Then call complete_transfer. Nothing is visible to anyone until then. Not metered.",
+    prepareTransferDescription(M.maxTransferBytes),
     A.PrepareTransfer,
     A.reply(A.TransferUpload),
     false,
@@ -546,6 +550,8 @@ export async function fetch(
   memory = false,
   /** Only these tools, for an invited agent's key (invites/mcp.ts); null for every tool. */
   only: ReadonlySet<string> | null = null,
+  /** The transfer store's largest object, which prepare_transfer's description names. */
+  transferLimit: number = M.maxTransferBytes,
 ): Promise<Response> {
   const offered = available(
     capabilities,
@@ -556,7 +562,11 @@ export async function fetch(
   ).filter((tool) => only === null || only.has(tool.name));
   // A catalog narrowed for one caller is never a shared cache's answer.
   const scope = only === null ? "public" : "private";
-  const catalog = offered.map((tool) => tool.definition);
+  const catalog = offered.map((tool) =>
+    tool.name === "prepare_transfer" && transferLimit !== M.maxTransferBytes
+      ? { ...tool.definition, description: prepareTransferDescription(transferLimit) }
+      : tool.definition,
+  );
   const handler = createMcpHandler(
     () => {
       const mcp = new McpServer(

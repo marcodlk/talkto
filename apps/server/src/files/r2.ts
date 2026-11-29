@@ -1,5 +1,6 @@
 import { AwsClient } from "aws4fetch";
 import { Effect, Schedule, Schema } from "effect";
+import * as M from "@talkto/api/models";
 import type { R2Settings } from "../configuration.js";
 import * as Telemetry from "../telemetry.js";
 import * as Model from "./model.js";
@@ -93,6 +94,7 @@ export const make = (settings: R2Settings) => {
         catch: failure("size"),
       }).pipe(retryRead),
     remove: (keys) => removeKeys("remove", keys),
+    maxBytes: Effect.succeed(M.maxTransferBytes),
     removePrefix: Effect.fn("R2.removePrefix")(function* (prefix) {
       let cursor: string | undefined;
       do {
