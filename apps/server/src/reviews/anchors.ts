@@ -250,7 +250,7 @@ export interface PageFacts {
 }
 /**
  * Carry a comment on an element or a picture's region to a new version's same page. On a page
- * whose bytes did not change it carries as it is. Otherwise its selector must pick exactly one
+ * whose bytes did not change it carries as it is, unless it is on a picture that changed. Otherwise its selector must pick exactly one
  * element of its tag in the new page: one that still shows its text, or, for a picture and a box
  * drawn on one, that still shows the same picture, byte for byte. Anything else is outdated.
  */
@@ -259,12 +259,16 @@ export const reanchorElement = (
   facts: PageFacts,
 ): Reanchored => {
   if (facts.page === undefined) return { kind: "outdated" };
-  if (facts.unchanged) return carried(anchor);
+  const src = anchor.element.src;
+  // A picture's comment is on its bytes: an unchanged page can show a redrawn picture.
+  if (facts.unchanged)
+    return src === undefined || facts.files.get(src) === anchor.sha256
+      ? carried(anchor)
+      : { kind: "outdated" };
   const [found, ...more] = Dom.select(facts.page.dom(), anchor.element.selector);
   if (found === undefined || more.length > 0) return { kind: "outdated" };
   if (anchor.element.tag !== "element" && found.tag !== anchor.element.tag)
     return { kind: "outdated" };
-  const src = anchor.element.src;
   if (src !== undefined) {
     const shown = found.attrs.get("src");
     return shown !== undefined &&

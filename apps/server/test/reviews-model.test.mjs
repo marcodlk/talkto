@@ -249,6 +249,9 @@ test("an element carries where its selector still picks it, showing its text or 
     anchor: region,
   });
   assert.equal(kind(region, facts("<p>no picture</p>", [["docs/img/map.png", a]])), "outdated");
+  // The page's bytes are the same, the picture it shows was redrawn.
+  assert.equal(kind(region, facts(page, [["docs/img/map.png", b]], true)), "outdated", "redrawn");
+  assert.equal(kind(picture, facts(page, [["docs/img/map.png", a]], true)), "carried");
   const rule = {
     kind: "element",
     exact: "Rule",
