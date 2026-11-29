@@ -4,6 +4,7 @@ import * as Model from "./model.js";
 import * as Telemetry from "../telemetry.js";
 import * as R2 from "./r2.js";
 import * as Transfers from "./transfers.js";
+import * as WakeCrypto from "../wakes/crypto.js";
 
 /**
  * The served store's default limit: celld takes a request body of at most 1 GiB, and one link
@@ -33,30 +34,42 @@ export type Checked =
   | { readonly kind: "invalid" };
 
 const text = new TextEncoder();
-const keyBytes = 32;
 const macPattern = "[A-Za-z0-9_-]{43}";
 const UploadToken = new RegExp(`^u\\.(\\d{1,12})\\.(\\d{1,16})\\.(${macPattern})$`);
 const DownloadToken = new RegExp(`^d\\.(\\d{1,12})\\.([A-Za-z0-9_-]*)\\.(${macPattern})$`);
 
-/** A new random key for one server's links, as stored: 32 bytes in base64url. */
-export const newKey = () =>
-  Encoding.encodeBase64Url(crypto.getRandomValues(new Uint8Array(keyBytes)));
-let imported: { readonly raw: string; readonly key: Promise<CryptoKey> } | null = null;
-/** The HMAC key a stored key text holds, imported once per isolate for the last text seen. */
-export const importKey = (raw: string): Promise<CryptoKey> => {
-  if (imported?.raw === raw) return imported.key;
-  const decoded = Encoding.decodeBase64Url(raw);
-  if (Result.isFailure(decoded) || decoded.success.byteLength !== keyBytes)
-    return Promise.reject(new Error("A transfer key must be 32 bytes in base64url."));
-  const key = crypto.subtle.importKey(
-    "raw",
-    new Uint8Array(decoded.success),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign", "verify"],
-  );
-  imported = { raw, key };
-  return key;
+/** The HMAC key one server's links are signed with, derived where it is needed. */
+export type ServerKeys = (serverId: M.ServerId) => Promise<CryptoKey>;
+let loaded: { readonly raw: string; readonly keys: ServerKeys } | null = null;
+/**
+ * The deployment's transfer key, `TALKTO_TRANSFER_KEY`: 32 random bytes in base64 or base64url,
+ * or null when it is unset or malformed. Each server's link key is HKDF-SHA-256 of it with the
+ * server ID as the info, so any Worker checks a link without asking the server object, and one
+ * server's key opens no other server's links.
+ */
+export const serverKeys = (raw: string | undefined): ServerKeys | null => {
+  if (raw === undefined) return null;
+  if (loaded?.raw === raw) return loaded.keys;
+  const secret = WakeCrypto.parseKey(raw);
+  if (secret === null) return null;
+  let base: Promise<CryptoKey> | null = null;
+  const keys: ServerKeys = async (serverId) =>
+    crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: text.encode("talkto-transfer-v1"),
+        info: text.encode(serverId),
+      },
+      await (base ??= crypto.subtle.importKey("raw", new Uint8Array(secret), "HKDF", false, [
+        "deriveKey",
+      ])),
+      { name: "HMAC", hash: "SHA-256", length: 256 },
+      false,
+      ["sign", "verify"],
+    );
+  loaded = { raw, keys };
+  return keys;
 };
 
 /** The token's readable part: operation, expiry, then the size or the encoded file name. */
@@ -133,20 +146,20 @@ export const parsePath = (
   return { object: { serverId, transferId, part }, token };
 };
 
-/** The served store's settings: the bucket, the address links start with, and the limit. */
+/** The served store's settings: the bucket, the link keys, the address links start with, and the limit. */
 export interface ServedSettings {
   readonly bucket: R2Bucket;
+  readonly keys: ServerKeys;
   /** The deployment's own origin; links are same-origin with the dashboard and the API. */
   readonly origin: string;
   readonly maxBytes: number;
 }
 /**
  * A store for runtimes that cannot presign, such as celld: links point at this Worker, which
- * checks the token and moves the bytes between the agent and the bucket binding itself. `key`
- * reads the server's link key, creating it the first time a link is signed.
+ * checks the token and moves the bytes between the agent and the bucket binding itself.
  */
-export const make = (settings: ServedSettings, key: () => Promise<string>) => {
-  const { origin, maxBytes } = settings;
+export const make = (settings: ServedSettings) => {
+  const { origin, maxBytes, keys } = settings;
   const link = Effect.fn("Served.link")(function* (
     operation: string,
     object: Transfers.TransferObject,
@@ -155,7 +168,7 @@ export const make = (settings: ServedSettings, key: () => Promise<string>) => {
   ) {
     const expiresAt = Math.floor((yield* Clock.currentTimeMillis) / 1000) + seconds;
     const token = yield* Effect.tryPromise({
-      try: async () => sign(await importKey(await key()), object, grant(expiresAt)),
+      try: async () => sign(await keys(object.serverId), object, grant(expiresAt)),
       catch: (cause) =>
         Telemetry.withCause(
           new Model.FileStoreFailure({

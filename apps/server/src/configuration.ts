@@ -151,8 +151,14 @@ export const r2Settings = (env: Env): R2Settings | null => {
  */
 export type TransferMode =
   | { readonly kind: "presigned"; readonly settings: R2Settings }
-  | { readonly kind: "served"; readonly bucket: R2Bucket; readonly maxBytes: number };
+  | {
+      readonly kind: "served";
+      readonly bucket: R2Bucket;
+      readonly keys: Served.ServerKeys;
+      readonly maxBytes: number;
+    };
 let servedLimitWarned = false;
+let servedKeyWarned = false;
 /**
  * The served store's limit: `TALKTO_TRANSFERS_SERVED_MAX_BYTES` may lower the default, never
  * raise it. Anything else turns transfers off and is logged once per isolate, by name only.
@@ -177,8 +183,17 @@ export const transferMode = (env: Env): TransferMode | null => {
   const settings = r2Settings(env);
   if (settings !== null) return { kind: "presigned", settings };
   if (env.TRANSFERS === undefined || env.TALKTO_TRANSFERS_SERVED?.trim() !== "true") return null;
+  const keys = Served.serverKeys(env.TALKTO_TRANSFER_KEY);
+  if (keys === null) {
+    if (!servedKeyWarned)
+      console.warn(
+        "TalkTo file transfers are off: served transfers need TALKTO_TRANSFER_KEY, 32 random bytes in base64 (openssl rand -base64 32).",
+      );
+    servedKeyWarned = true;
+    return null;
+  }
   const maxBytes = servedMaxBytes(env.TALKTO_TRANSFERS_SERVED_MAX_BYTES);
-  return maxBytes === null ? null : { kind: "served", bucket: env.TRANSFERS, maxBytes };
+  return maxBytes === null ? null : { kind: "served", bucket: env.TRANSFERS, keys, maxBytes };
 };
 /** The largest object one transfer link writes, which the tool description names. */
 export const transferLimit = (env: Env) => {

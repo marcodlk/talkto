@@ -12,10 +12,6 @@ import * as Transfers from "./transfers.js";
 export const chunkBytes = 8 * 2 ** 20;
 /** The buffer is handed on in slices this size, so a slow client keeps the stream active. */
 const sliceBytes = 256 * 2 ** 10;
-/** Server keys each isolate keeps; the oldest leaves first. */
-const remembered = 1000;
-const keys = new Map<string, Promise<CryptoKey>>();
-
 /** Whether a server ID names a live server, answered without waking any server object. */
 export type Known = (serverId: M.ServerId) => Promise<boolean>;
 
@@ -23,21 +19,6 @@ const notFound = (meta: Envelope.Meta) =>
   Responses.failure(404, "not_found", "No such transfer object.", meta);
 const invalid = (status: number, message: string, meta: Envelope.Meta) =>
   Responses.failure(status, "invalid_input", message, meta);
-
-/** The server's link key, from its object the first time this isolate needs it. */
-const serverKey = async (env: Env, serverId: M.ServerId): Promise<CryptoKey | null> => {
-  const cached = keys.get(serverId);
-  if (cached !== undefined) return cached;
-  const raw = await env.SERVERS.getByName(serverId).transferKey();
-  if (raw === null) return null;
-  const key = Served.importKey(raw);
-  keys.set(serverId, key);
-  if (keys.size > remembered) {
-    const oldest = keys.keys().next();
-    if (oldest.done !== true) keys.delete(oldest.value);
-  }
-  return key;
-};
 
 /**
  * Write exactly the signed size, once. Content-Length is checked before the body is read, and
@@ -196,9 +177,10 @@ const download = async (
 
 /**
  * The public route for served transfer links, ahead of any sign-in: the token in the path is
- * the whole authority. `known` answers 404 for a server this deployment does not have before any
- * server object wakes; only a known server is asked for its key. An unavailable directory or
- * server answers 503, which the agents' curl retries.
+ * the whole authority. Its shape and MAC are checked first, against a key derived in this Worker,
+ * so a guessed or tampered link costs no lookup at all. `known` then answers 404 for a server
+ * this deployment no longer has, before any server object wakes. An unavailable directory
+ * answers 503, which the agents' curl retries.
  */
 export const ingress = async (
   request: Request,
@@ -215,20 +197,12 @@ export const ingress = async (
     refused.headers.set("allow", "GET, HEAD, PUT");
     return refused;
   }
-  let key: CryptoKey | null;
-  try {
-    key = (await known(link.object.serverId)) ? await serverKey(env, link.object.serverId) : null;
-  } catch (cause) {
-    return Responses.failure(
-      503,
-      "storage_unavailable",
-      "Transfers are unavailable for a moment. Try again.",
-      meta,
-      cause,
-    );
-  }
-  if (key === null) return notFound(meta);
-  const checked = await Served.check(key, link.object, link.token, Math.floor(Date.now() / 1000));
+  const checked = await Served.check(
+    await mode.keys(link.object.serverId),
+    link.object,
+    link.token,
+    Math.floor(Date.now() / 1000),
+  );
   if (checked.kind === "invalid")
     return Responses.failure(403, "forbidden", "This transfer link is not valid.", meta);
   if (checked.kind === "expired")
@@ -238,6 +212,19 @@ export const ingress = async (
       "This transfer link has expired. Ask TalkTo for a new one.",
       meta,
     );
+  let live: boolean;
+  try {
+    live = await known(link.object.serverId);
+  } catch (cause) {
+    return Responses.failure(
+      503,
+      "storage_unavailable",
+      "Transfers are unavailable for a moment. Try again.",
+      meta,
+      cause,
+    );
+  }
+  if (!live) return notFound(meta);
   const { grant } = checked;
   const objectKey = Transfers.objectKey(link.object);
   if (grant.operation === "upload")

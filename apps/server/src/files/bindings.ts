@@ -19,14 +19,11 @@ export const configure = Effect.fn("Files.configure")(function* (env: Env) {
     onSome: (value) => Local.make(value),
   });
 });
-/**
- * Choose the transfer store: signed R2 links, links this Worker serves, or none. A served store
- * signs with the server's own key, which `key` reads or creates.
- */
-export const configureTransfers = (env: Env, origin: string, key: () => Promise<string>) => {
+/** Choose the transfer store: signed R2 links, links this Worker serves, or none. */
+export const configureTransfers = (env: Env, origin: string) => {
   const mode = Configuration.transferMode(env);
   if (mode === null) return Transfers.unavailable;
   return mode.kind === "presigned"
     ? R2.make(mode.settings)
-    : Served.make({ bucket: mode.bucket, origin, maxBytes: mode.maxBytes }, key);
+    : Served.make({ bucket: mode.bucket, keys: mode.keys, origin, maxBytes: mode.maxBytes });
 };

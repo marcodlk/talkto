@@ -1873,7 +1873,11 @@ test("get_updates waits for a matching message, ends at its deadline, and never 
 });
 
 test("TalkTo Local serves transfer links for its own server only", async (t) => {
-  const app = await start(t, { TALKTO_TRANSFERS_SERVED: "true" }, false, {
+  const served = {
+    TALKTO_TRANSFERS_SERVED: "true",
+    TALKTO_TRANSFER_KEY: randomBytes(32).toString("base64url"),
+  };
+  const app = await start(t, served, false, {
     r2Buckets: { TRANSFERS: "local-transfers" },
   });
   const sender = await app.register("sender");
@@ -1897,9 +1901,9 @@ test("TalkTo Local serves transfer links for its own server only", async (t) => 
       body: bytes,
       headers: { "content-length": String(bytes.byteLength) },
     });
-  // Another server ID never reaches a server object on a single-server deployment.
+  // Another server ID never reaches a server object: the link's MAC covers the server.
   const elsewhere = upload.pathname.replace(app.bindings.TALKTO_SERVER_ID, randomUUID());
-  assert.equal((await put(elsewhere)).status, 404);
+  assert.equal((await put(elsewhere)).status, 403);
   assert.equal((await put(upload.pathname)).status, 200);
   await app.call("POST", `${app.root}/files/transfers/${prepared.transferId}/complete`, {
     participantId: sender.id,

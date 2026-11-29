@@ -113,6 +113,7 @@ export async function start(t, options = {}) {
   } else if (options.transfers === "served") {
     // No S3 keys: links point at the Worker, which moves the bytes through the binding.
     transferStore.TALKTO_TRANSFERS_SERVED = "true";
+    transferStore.TALKTO_TRANSFER_KEY = randomBytes(32).toString("base64");
     if (options.servedMaxBytes !== undefined)
       transferStore.TALKTO_TRANSFERS_SERVED_MAX_BYTES = String(options.servedMaxBytes);
     transferBucket.r2Buckets = { TRANSFERS: "talkto-test-transfers" };

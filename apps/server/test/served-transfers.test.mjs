@@ -291,23 +291,44 @@ test("a tampered, misdirected or misused link is refused", async (t) => {
   await refused(`${prefix}/${serverId}/${transferId}/${token}/payload/extra`, {}, 404, "not_found");
 });
 
-test("a link for an unknown server is a 404 that wakes no server object", async (t) => {
+test("a link is checked in the Worker: a forged one, or any download, wakes no server object", async (t) => {
   const s = await setup(t);
   const payload = randomBytes(8);
+  const { url, transferId } = await s.send(payload);
   const { data } = await s.prepare(payload);
-  const [, , , , transferId, token, part] = s.path(data.uploadUrl).split("/");
+  const [, , , , otherId, token, part] = s.path(data.uploadUrl).split("/");
   await lookups(s.x);
-  const stranger = randomUUID();
-  const response = await s.x.raw(
-    `/v1/transfer-objects/${stranger}/${transferId}/${token}/${part}`,
+  // The MAC covers the server, so a link moved to another server is refused before any lookup.
+  const stranger = await s.x.raw(
+    `/v1/transfer-objects/${randomUUID()}/${otherId}/${token}/${part}`,
     {
       method: "PUT",
       body: payload,
     },
   );
-  assert.equal(response.status, 404);
+  assert.equal(stranger.status, 403);
+  const forged = await s.x.raw(
+    `/v1/transfer-objects/${s.server.id}/${transferId}/u.9999999999.8.${"A".repeat(43)}/payload`,
+    { method: "PUT", body: payload },
+  );
+  assert.equal(forged.status, 403);
+  const body = new Uint8Array(await (await s.get(url)).arrayBuffer());
+  assert.equal(sha256(body), sha256(payload));
+  assert.equal((await s.get(url, { method: "HEAD" })).status, 200);
   assert.deepEqual(await lookups(s.x), [], "no server object was looked up");
-  assert.equal((await s.put(data.uploadUrl, payload)).status, 200);
+});
+
+test("a deleted server's links stop working", async (t) => {
+  const s = await setup(t);
+  const payload = randomBytes(8);
+  const { url } = await s.send(payload);
+  await s.x.call(
+    "user_alice",
+    "POST",
+    `/v1/accounts/${s.server.accountId}/servers/${s.server.id}/delete`,
+    { confirmation: s.server.name },
+  );
+  assert.equal((await s.get(url)).status, 404);
 });
 
 test("the dashboard's download goes through the served link under the file's name", async (t) => {
@@ -353,14 +374,21 @@ test("a folder's file list is served too", async (t) => {
 
 test("tokens: what is signed is what verifies, and only until expiry", async () => {
   const Served = await load("../src/files/served.ts");
-  const key = await Served.importKey(Served.newKey());
-  const other = await Served.importKey(Served.newKey());
-  const object = { serverId: randomUUID(), transferId: randomUUID(), part: "payload" };
+  const keys = Served.serverKeys(randomBytes(32).toString("base64"));
+  const serverId = randomUUID();
+  const key = await keys(serverId);
+  // Another deployment's key, or another server's, opens nothing.
+  const other = await Served.serverKeys(randomBytes(32).toString("base64url"))(serverId);
+  const neighbour = await keys(randomUUID());
+  const object = { serverId, transferId: randomUUID(), part: "payload" };
   const upload = { operation: "upload", bytes: 42, expiresAt: 1000 };
   const token = await Served.sign(key, object, upload);
   assert.deepEqual(await Served.check(key, object, token, 1000), { kind: "valid", grant: upload });
   assert.deepEqual(await Served.check(key, object, token, 1001), { kind: "expired" });
   assert.deepEqual(await Served.check(other, object, token, 0), { kind: "invalid" });
+  assert.deepEqual(await Served.check(neighbour, object, token, 0), { kind: "invalid" });
+  for (const raw of [undefined, "", "short", randomBytes(16).toString("base64")])
+    assert.equal(Served.serverKeys(raw), null, String(raw));
   assert.deepEqual(await Served.check(key, { ...object, part: "manifest" }, token, 0), {
     kind: "invalid",
   });
@@ -384,6 +412,7 @@ test("served transfers switch on only by choice, and never replace signed links"
   const Configuration = await load("../src/configuration.ts");
   const warn = t.mock.method(console, "warn", () => undefined);
   const bucket = {};
+  const TALKTO_TRANSFER_KEY = randomBytes(32).toString("base64");
   const keys = {
     TALKTO_R2_OBJECT_BASE: "https://files.example.test/fleet",
     TALKTO_R2_ACCESS_KEY_ID: "test-access-key",
@@ -400,10 +429,14 @@ test("served transfers switch on only by choice, and never replace signed links"
       .kind,
     "presigned",
   );
-  const served = Configuration.transferMode({ TRANSFERS: bucket, TALKTO_TRANSFERS_SERVED: "true" });
+  const served = Configuration.transferMode({
+    TRANSFERS: bucket,
+    TALKTO_TRANSFERS_SERVED: "true",
+    TALKTO_TRANSFER_KEY,
+  });
   assert.equal(served.kind, "served");
   assert.equal(served.maxBytes, 2 ** 30 - 2 ** 20);
-  const lowered = { TRANSFERS: bucket, TALKTO_TRANSFERS_SERVED: "true" };
+  const lowered = { TRANSFERS: bucket, TALKTO_TRANSFERS_SERVED: "true", TALKTO_TRANSFER_KEY };
   assert.equal(
     Configuration.transferMode({ ...lowered, TALKTO_TRANSFERS_SERVED_MAX_BYTES: "5000" }).maxBytes,
     5000,
@@ -416,6 +449,19 @@ test("served transfers switch on only by choice, and never replace signed links"
     );
   assert.equal(warn.mock.callCount(), 1);
   assert.match(warn.mock.calls[0].arguments[0], /TALKTO_TRANSFERS_SERVED_MAX_BYTES/);
+  // Served links need the deployment's transfer key; without a usable one, transfers are off.
+  for (const key of [undefined, "not-a-key"])
+    assert.equal(
+      Configuration.transferMode({
+        TRANSFERS: bucket,
+        TALKTO_TRANSFERS_SERVED: "true",
+        TALKTO_TRANSFER_KEY: key,
+      }),
+      null,
+      String(key),
+    );
+  assert.equal(warn.mock.callCount(), 2);
+  assert.match(warn.mock.calls[1].arguments[0], /TALKTO_TRANSFER_KEY/);
 });
 
 test("without the switch a bound bucket offers no transfers", async (t) => {

@@ -6,9 +6,9 @@
 //
 // It reads the same environment variables as `pnpm selfhost:config` (with Better Auth), plus the
 // fleet bucket (CELLD_BUCKET, S3_ENDPOINT, AWS_REGION and the AWS credentials, as celld reads
-// them) and the values Cloudflare keeps as Worker secrets. TALKTO_TRANSFERS_SERVED=true turns on
-// file transfers through the Worker. celld has no secret store: those values
-// become Worker variables inside the fleet bucket, so protect the bucket like the secrets.
+// them) and the values Cloudflare keeps as Worker secrets. TALKTO_TRANSFERS_SERVED=true with a
+// TALKTO_TRANSFER_KEY turns on file transfers through the Worker. celld has no secret store: those
+// values become Worker variables inside the fleet bucket, so protect the bucket like the secrets.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -87,14 +87,15 @@ if (command === "deploy") {
 }
 config.assets.directory = "celld-assets";
 
-// Transfers stay off unless set. TALKTO_TRANSFERS_SERVED=true (written by selfhost-config) has
-// the Worker serve the bytes through the binding, since celld cannot presign. Signed links instead
-// reach the binding's objects in the fleet bucket, under r2/<bucket_name>/, once the store's
-// address and keys are all set.
+// Transfers stay off unless set. TALKTO_TRANSFERS_SERVED=true (written by selfhost-config) and the
+// TALKTO_TRANSFER_KEY secret have the Worker serve the bytes through the binding, since celld
+// cannot presign. Signed links instead reach the binding's objects in the fleet bucket, under
+// r2/<bucket_name>/, once the store's address and keys are all set.
 delete config.vars.TALKTO_R2_ACCOUNT_ID;
 for (const name of [
   "BETTER_AUTH_SECRET",
   "TALKTO_SIGNAL_KEY",
+  "TALKTO_TRANSFER_KEY",
   "TALKTO_R2_OBJECT_BASE",
   "TALKTO_R2_REGION",
   "TALKTO_R2_ACCESS_KEY_ID",

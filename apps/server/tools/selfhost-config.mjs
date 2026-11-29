@@ -177,6 +177,12 @@ console.log(`  ${config.workers_dev ? "workers.dev address" : `Custom Domain ${h
 console.log(
   `  Sign-in: ${access ? `Cloudflare Access (${accessTeam})` : betterAuth ? "Better Auth" : "WorkOS"}`,
 );
+if (served)
+  console.log(
+    "  Served transfers sign their links with the TALKTO_TRANSFER_KEY secret; set it from apps/server:\n" +
+      "    openssl rand -base64 32 | npx wrangler secret put TALKTO_TRANSFER_KEY --config wrangler.selfhost.jsonc\n" +
+      "  On celld, export TALKTO_TRANSFER_KEY before pnpm celld deploy instead.",
+  );
 if (betterAuth)
   console.log(
     "  After deploying, set Better Auth's secret from apps/server (docs/self-host.md, step 8), and\n" +
