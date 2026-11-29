@@ -85,7 +85,8 @@ const readDocument = async (request: Request) => {
 export const serve = async (
   request: Request,
   env: Env,
-  holder: (serverId: M.ServerId) => Holder,
+  /** The server object, or null for a server this deployment does not have: nothing is woken. */
+  holder: (serverId: M.ServerId) => Holder | null | Promise<Holder | null>,
 ): Promise<Response> => {
   const url = new URL(request.url);
   const head = request.method === "HEAD";
@@ -126,7 +127,8 @@ export const serve = async (
   )
     return refusal(404, "Not found.", head);
   const target: FileRequest = { reviewId: reviewId.value, token, path: filePath.value };
-  const server = holder(serverId.value);
+  const server = await holder(serverId.value);
+  if (server === null) return refusal(404, "Not found.", head);
   if (request.method === "POST") {
     if (frame !== undefined) return refusal(405, "Method not allowed.", false);
     // The address is checked before the body is read: a forged one costs no upload.

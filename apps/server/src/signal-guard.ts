@@ -24,7 +24,7 @@ const remember = <V>(memory: Map<string, V>, key: string, value: V) => {
  * per isolate. An unavailable directory admits the check, because the server object still
  * checks the secret and hooks must keep working while D1 is down.
  */
-const exists = Effect.fn("SignalGuard.exists")(
+export const exists = Effect.fn("SignalGuard.exists")(
   function* (database: D1Database, serverId: M.ServerId) {
     const now = yield* Clock.currentTimeMillis;
     const cached = servers.get(serverId);

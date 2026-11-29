@@ -745,6 +745,10 @@ test("an HTML site is published, read and served from its signed address with a 
   assert.equal(expired.status, 403);
   const otherReview = await s.x.raw(`${base.pathname.replace(id, randomUUID())}index.html`);
   assert.equal(otherReview.status, 403);
+  // A server this deployment does not have is not found, before any server object is woken.
+  const elsewhere = `${base.pathname.replace(s.server.id, randomUUID())}index.html`;
+  assert.equal((await s.x.raw(elsewhere)).status, 404, "GET");
+  assert.equal((await s.x.raw(elsewhere, { method: "POST", body: "<p>x</p>" })).status, 404);
 
   // The viewer's page document is kept and served below the page, or asks for a new address.
   const kept = await fetchFile("setup.html", {

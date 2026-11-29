@@ -643,8 +643,11 @@ export function makeWorker(
         if (Shell.isShellPath(url.pathname)) return await Shell.serveShell(request, env.ASSETS);
         // HTML reviews' files: a signed address, no sign-in (reviews/route.ts).
         if (ReviewRoute.matches(url.pathname))
-          return await ReviewRoute.serve(request, env, (serverId) =>
-            env.SERVERS.getByName(serverId),
+          // An unknown server's address wakes no server object (signal-guard.ts `exists`).
+          return await ReviewRoute.serve(request, env, async (serverId) =>
+            (await Effect.runPromise(SignalGuard.exists(env.PLATFORM, serverId)))
+              ? env.SERVERS.getByName(serverId)
+              : null,
           );
         // Install files (/agents/<id>.md) come from the dialog's recipes; other files under
         // /agents/ are static assets.

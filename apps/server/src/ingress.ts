@@ -84,10 +84,9 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
         const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
         if (Result.isFailure(local))
           return Responses.failure(503, "configuration_unavailable", local.failure.message, meta);
+        // This computer holds one server: another one's address wakes nothing.
         return ReviewRoute.serve(request, env, (serverId) =>
-          env.SERVERS.getByName(
-            serverId === local.success.serverId ? serverId : `${local.success.serverId}:none`,
-          ),
+          serverId === local.success.serverId ? env.SERVERS.getByName(serverId) : null,
         );
       }
       const authenticated = await Effect.runPromise(authenticate(request, env).pipe(Effect.result));
