@@ -21,26 +21,25 @@ const remember = <V>(memory: Map<string, V>, key: string, value: V) => {
 
 /**
  * Whether the directory knows a server that is not being deleted: one primary-key read, reused
- * per isolate. An unavailable directory admits the check, because the server object still
- * checks the secret and hooks must keep working while D1 is down.
+ * per isolate. It fails when D1 does; each caller decides what an unknown answer means.
  */
-const exists = Effect.fn("SignalGuard.exists")(
-  function* (database: D1Database, serverId: M.ServerId) {
-    const now = yield* Clock.currentTimeMillis;
-    const cached = servers.get(serverId);
-    if (cached !== undefined && cached.until > now) return cached.found;
-    const row = yield* Effect.tryPromise(() =>
-      database
-        .prepare("SELECT 1 AS found FROM servers WHERE id=? AND deletion_requested_at IS NULL")
-        .bind(serverId)
-        .first(),
-    );
-    const found = row !== null;
-    remember(servers, serverId, { found, until: now + (found ? foundMs : missingMs) });
-    return found;
-  },
-  Effect.orElseSucceed(() => true),
-);
+export const exists = Effect.fn("SignalGuard.exists")(function* (
+  database: D1Database,
+  serverId: M.ServerId,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const cached = servers.get(serverId);
+  if (cached !== undefined && cached.until > now) return cached.found;
+  const row = yield* Effect.tryPromise(() =>
+    database
+      .prepare("SELECT 1 AS found FROM servers WHERE id=? AND deletion_requested_at IS NULL")
+      .bind(serverId)
+      .first(),
+  );
+  const found = row !== null;
+  remember(servers, serverId, { found, until: now + (found ? foundMs : missingMs) });
+  return found;
+});
 
 /**
  * The hosted Worker's guard for one signal check, before any server object is woken:
@@ -63,7 +62,9 @@ export const make = (env: Env, request: Request): Signals.Guard => {
     ),
     admit: Effect.fn("SignalGuard.admit")(function* (link) {
       if (key !== null && (yield* Signals.tagged(key, link))) return true;
-      return yield* exists(env.PLATFORM, link.serverId);
+      // An unavailable directory admits the check: the server object still checks the secret,
+      // and hooks must keep working while D1 is down.
+      return yield* exists(env.PLATFORM, link.serverId).pipe(Effect.orElseSucceed(() => true));
     }),
     failed: Effect.gen(function* () {
       if (network === null || limiter === undefined) return false;

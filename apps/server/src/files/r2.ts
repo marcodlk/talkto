@@ -46,6 +46,38 @@ const retryRead = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   read.pipe(Effect.retry({ times: 1, schedule: Schedule.spaced("200 millis") }));
 
 /**
+ * The binding's own operations, which every transfer store shares: the stored size, and deletes
+ * by key or by a server's prefix. Only reads (`head`, `list`) retry.
+ */
+export const objects = (bucket: R2Bucket) => {
+  const removeKeys = (operation: string, keys: ReadonlyArray<string>) =>
+    Effect.tryPromise({ try: () => bucket.delete([...keys]), catch: failure(operation) });
+  return {
+    size: (key: string) =>
+      Effect.tryPromise({
+        try: () => bucket.head(key).then((object) => object?.size ?? null),
+        catch: failure("size"),
+      }).pipe(retryRead),
+    remove: (keys: ReadonlyArray<string>) => removeKeys("remove", keys),
+    removePrefix: Effect.fn("R2.removePrefix")(function* (prefix: string) {
+      let cursor: string | undefined;
+      do {
+        const page: R2Objects = yield* Effect.tryPromise({
+          try: () => bucket.list(cursor === undefined ? { prefix } : { prefix, cursor }),
+          catch: failure("list"),
+        }).pipe(retryRead);
+        if (page.objects.length > 0)
+          yield* removeKeys(
+            "removePrefix",
+            page.objects.map((object) => object.key),
+          );
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor !== undefined);
+    }),
+  };
+};
+
+/**
  * Cloudflare R2: a Worker binding reads and deletes, and signed links move the bytes directly
  * between the agents and the bucket. The binding cannot sign, so the S3 keys are Worker secrets
  * limited to this bucket. An upload link signs the size and `If-None-Match: *`, so it writes
@@ -67,8 +99,6 @@ export const make = (settings: R2Settings) => {
           .then((signed) => signed.url),
       catch: failure(operation),
     });
-  const removeKeys = (operation: string, keys: ReadonlyArray<string>) =>
-    Effect.tryPromise({ try: () => bucket.delete([...keys]), catch: failure(operation) });
   return Transfers.TransferStore.of({
     uploadUrl: (object, bytes) =>
       sign("uploadUrl", link(object, ""), {
@@ -88,27 +118,7 @@ export const make = (settings: R2Settings) => {
         ),
         { method: "GET" },
       ),
-    size: (key) =>
-      Effect.tryPromise({
-        try: () => bucket.head(key).then((object) => object?.size ?? null),
-        catch: failure("size"),
-      }).pipe(retryRead),
-    remove: (keys) => removeKeys("remove", keys),
+    ...objects(bucket),
     maxBytes: Effect.succeed(M.maxTransferBytes),
-    removePrefix: Effect.fn("R2.removePrefix")(function* (prefix) {
-      let cursor: string | undefined;
-      do {
-        const page: R2Objects = yield* Effect.tryPromise({
-          try: () => bucket.list(cursor === undefined ? { prefix } : { prefix, cursor }),
-          catch: failure("list"),
-        }).pipe(retryRead);
-        if (page.objects.length > 0)
-          yield* removeKeys(
-            "removePrefix",
-            page.objects.map((object) => object.key),
-          );
-        cursor = page.truncated ? page.cursor : undefined;
-      } while (cursor !== undefined);
-    }),
   });
 };
