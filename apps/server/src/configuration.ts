@@ -3,6 +3,7 @@ import * as M from "@talkto/api/models";
 import * as Access from "./access.js";
 import * as Actors from "./actors.js";
 import * as Served from "./files/served.js";
+import * as ServedLimit from "./files/served-limit.js";
 
 const Origin = Schema.String.check(
   Schema.makeFilter((s) => {
@@ -157,43 +158,55 @@ export type TransferMode =
       readonly keys: Served.ServerKeys;
       readonly maxBytes: number;
     };
-let servedLimitWarned = false;
-let servedKeyWarned = false;
-/**
- * The served store's limit: `TALKTO_TRANSFERS_SERVED_MAX_BYTES` may lower the default, never
- * raise it. Anything else turns transfers off and is logged once per isolate, by name only.
- */
-const servedMaxBytes = (raw: string | undefined): number | null => {
-  if (raw === undefined || raw.trim() === "") return Served.defaultMaxBytes;
-  const value = /^\d{1,16}$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
-  if (value > 0 && value <= Served.defaultMaxBytes) return value;
-  if (!servedLimitWarned)
-    console.warn(
-      `TalkTo file transfers are off: TALKTO_TRANSFERS_SERVED_MAX_BYTES must be a whole number of bytes from 1 to ${Served.defaultMaxBytes}.`,
-    );
-  servedLimitWarned = true;
-  return null;
+/** Settings problems already logged by this isolate; each is logged once, by name only. */
+const warned = new Set<string>();
+const warnOnce = (setting: string, message: string) => {
+  if (warned.has(setting)) return;
+  warned.add(setting);
+  console.warn(message);
 };
+/** Log each transfer settings problem again, for a test that checks the warnings. */
+export const forgetTransferWarnings = () => warned.clear();
 /**
  * The transfer store this deployment offers, or null for none. Signed S3 links win whenever they
  * are fully configured, so a Cloudflare deployment never changes. Without them, a bound
- * `TRANSFERS` bucket serves the bytes itself only on the explicit `TALKTO_TRANSFERS_SERVED=true`.
+ * `TRANSFERS` bucket serves the bytes itself only on the explicit `TALKTO_TRANSFERS_SERVED=true`,
+ * with a usable `TALKTO_TRANSFER_KEY` and limit.
  */
 export const transferMode = (env: Env): TransferMode | null => {
+  const switched = env.TALKTO_TRANSFERS_SERVED?.trim() ?? "";
   const settings = r2Settings(env);
-  if (settings !== null) return { kind: "presigned", settings, maxBytes: M.maxTransferBytes };
-  if (env.TRANSFERS === undefined || env.TALKTO_TRANSFERS_SERVED?.trim() !== "true") return null;
+  if (settings !== null) {
+    if (switched !== "")
+      warnOnce(
+        "TALKTO_TRANSFERS_SERVED",
+        "TALKTO_TRANSFERS_SERVED is ignored: the TALKTO_R2_* settings are complete, so transfer links go straight to the store.",
+      );
+    return { kind: "presigned", settings, maxBytes: M.maxTransferBytes };
+  }
+  if (switched !== "" && switched !== "true")
+    warnOnce(
+      "TALKTO_TRANSFERS_SERVED",
+      "TalkTo served transfers are off: TALKTO_TRANSFERS_SERVED must be true, or unset.",
+    );
+  if (env.TRANSFERS === undefined || switched !== "true") return null;
   const keys = Served.serverKeys(env.TALKTO_TRANSFER_KEY);
   if (keys === null) {
-    if (!servedKeyWarned)
-      console.warn(
-        "TalkTo file transfers are off: served transfers need TALKTO_TRANSFER_KEY, 32 random bytes in base64 (openssl rand -base64 32).",
-      );
-    servedKeyWarned = true;
+    warnOnce(
+      "TALKTO_TRANSFER_KEY",
+      "TalkTo file transfers are off: served transfers need TALKTO_TRANSFER_KEY, 32 random bytes in base64 (openssl rand -base64 32).",
+    );
     return null;
   }
-  const maxBytes = servedMaxBytes(env.TALKTO_TRANSFERS_SERVED_MAX_BYTES);
-  return maxBytes === null ? null : { kind: "served", bucket: env.TRANSFERS, keys, maxBytes };
+  const maxBytes = ServedLimit.parseMaxBytes(env.TALKTO_TRANSFERS_SERVED_MAX_BYTES);
+  if (maxBytes === null) {
+    warnOnce(
+      "TALKTO_TRANSFERS_SERVED_MAX_BYTES",
+      `TalkTo file transfers are off: TALKTO_TRANSFERS_SERVED_MAX_BYTES must be a whole number of bytes from 1 to ${ServedLimit.defaultMaxBytes}.`,
+    );
+    return null;
+  }
+  return { kind: "served", bucket: env.TRANSFERS, keys, maxBytes };
 };
 /**
  * The largest object one transfer link writes: the store's own limit (files/bindings.ts), which

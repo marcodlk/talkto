@@ -58,9 +58,19 @@ test("served transfers are written only when asked for, with a limit that fits",
   assert.equal(served.status, 0, served.stderr);
   assert.match(served.written, /"TALKTO_TRANSFERS_SERVED": "true"/);
   assert.match(served.written, /"TALKTO_TRANSFERS_SERVED_MAX_BYTES": "500000000"/);
+  // The runtime's own limit and rule: the largest it takes is written, one byte more is not.
+  const largest = configure("http://localhost:7700", {
+    TALKTO_TRANSFERS_SERVED: "true",
+    TALKTO_TRANSFERS_SERVED_MAX_BYTES: String(2 ** 30 - 2 ** 20),
+  });
+  assert.equal(largest.status, 0, largest.stderr);
   for (const extra of [
     { TALKTO_TRANSFERS_SERVED: "yes" },
-    { TALKTO_TRANSFERS_SERVED: "true", TALKTO_TRANSFERS_SERVED_MAX_BYTES: "1073741824" },
+    {
+      TALKTO_TRANSFERS_SERVED: "true",
+      TALKTO_TRANSFERS_SERVED_MAX_BYTES: String(2 ** 30 - 2 ** 20 + 1),
+    },
+    { TALKTO_TRANSFERS_SERVED: "true", TALKTO_TRANSFERS_SERVED_MAX_BYTES: "0" },
   ]) {
     const refused = configure("http://localhost:7700", extra);
     assert.notEqual(refused.status, 0, JSON.stringify(extra));

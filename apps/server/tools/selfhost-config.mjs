@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { experimental_readRawConfig } from "wrangler";
+import { defaultMaxBytes, parseMaxBytes } from "../src/files/served-limit.ts";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const template = here("../wrangler.selfhost.example.jsonc");
@@ -111,12 +112,9 @@ const served = process.env.TALKTO_TRANSFERS_SERVED?.trim();
 if (served && served !== "true")
   problems.push("TALKTO_TRANSFERS_SERVED looks wrong. Set it to true, or leave it unset.");
 const servedMaxBytes = process.env.TALKTO_TRANSFERS_SERVED_MAX_BYTES?.trim() ?? "";
-if (
-  servedMaxBytes &&
-  !(/^[1-9][0-9]{0,9}$/.test(servedMaxBytes) && Number(servedMaxBytes) <= 1072693248)
-)
+if (servedMaxBytes && parseMaxBytes(servedMaxBytes) === null)
   problems.push(
-    "TALKTO_TRANSFERS_SERVED_MAX_BYTES looks wrong. A whole number of bytes up to 1072693248 (1 GiB less 1 MiB), or leave it unset.",
+    `TALKTO_TRANSFERS_SERVED_MAX_BYTES looks wrong. A whole number of bytes from 1 to ${defaultMaxBytes} (1 GiB less 1 MiB), or leave it unset.`,
   );
 if (signalNamespace === namespace)
   problems.push("TALKTO_SIGNAL_RATELIMIT_NAMESPACE must differ from TALKTO_RATELIMIT_NAMESPACE.");

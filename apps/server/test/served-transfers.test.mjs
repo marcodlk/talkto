@@ -147,10 +147,10 @@ test("a deployment that serves transfers offers the tools and names its own limi
 });
 
 test("the default served limit sits just under celld's 1 GiB request body", async () => {
-  const Served = await load("../src/files/served.ts");
+  const Limit = await load("../src/files/served-limit.ts");
   const Transfers = await load("../src/files/transfers.ts");
-  assert.equal(Served.defaultMaxBytes, 2 ** 30 - 2 ** 20);
-  assert.equal(Transfers.describeBytes(Served.defaultMaxBytes), "1023 MiB");
+  assert.equal(Limit.defaultMaxBytes, 2 ** 30 - 2 ** 20);
+  assert.equal(Transfers.describeBytes(Limit.defaultMaxBytes), "1023 MiB");
   assert.equal(Transfers.describeBytes(5_363_466_240), "4.99 GiB");
 });
 
@@ -532,9 +532,11 @@ test("an upload lease admits one holder until it ends or expires", async () => {
 
 test("served transfers switch on only by choice, and never replace signed links", async (t) => {
   const Configuration = await load("../src/configuration.ts");
+  Configuration.forgetTransferWarnings();
   const warn = t.mock.method(console, "warn", () => undefined);
   const bucket = {};
   const TALKTO_TRANSFER_KEY = randomBytes(32).toString("base64");
+  const served = { TRANSFERS: bucket, TALKTO_TRANSFERS_SERVED: "true", TALKTO_TRANSFER_KEY };
   const keys = {
     TALKTO_R2_OBJECT_BASE: "https://files.example.test/fleet",
     TALKTO_R2_ACCESS_KEY_ID: "test-access-key",
@@ -546,44 +548,45 @@ test("served transfers switch on only by choice, and never replace signed links"
     "a bucket alone is not enough",
   );
   assert.equal(Configuration.transferMode({ TALKTO_TRANSFERS_SERVED: "true" }), null, "no bucket");
-  assert.equal(
-    Configuration.transferMode({ TRANSFERS: bucket, TALKTO_TRANSFERS_SERVED: "true", ...keys })
-      .kind,
-    "presigned",
-  );
-  const served = Configuration.transferMode({
-    TRANSFERS: bucket,
+  const mode = Configuration.transferMode(served);
+  assert.equal(mode.kind, "served");
+  assert.equal(mode.maxBytes, 2 ** 30 - 2 ** 20);
+  assert.equal(warn.mock.callCount(), 0);
+  // Full signed-link settings win, and say that the switch was ignored.
+  for (let i = 0; i < 2; i++)
+    assert.equal(Configuration.transferMode({ ...served, ...keys }).kind, "presigned");
+  assert.equal(warn.mock.callCount(), 1, "warned once per isolate");
+  assert.match(warn.mock.calls[0].arguments[0], /TALKTO_TRANSFERS_SERVED is ignored/);
+});
+
+test("a served setting that cannot be used turns transfers off and says which, once", async (t) => {
+  const Configuration = await load("../src/configuration.ts");
+  Configuration.forgetTransferWarnings();
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const served = {
+    TRANSFERS: {},
     TALKTO_TRANSFERS_SERVED: "true",
-    TALKTO_TRANSFER_KEY,
-  });
-  assert.equal(served.kind, "served");
-  assert.equal(served.maxBytes, 2 ** 30 - 2 ** 20);
-  const lowered = { TRANSFERS: bucket, TALKTO_TRANSFERS_SERVED: "true", TALKTO_TRANSFER_KEY };
+    TALKTO_TRANSFER_KEY: randomBytes(32).toString("base64"),
+  };
   assert.equal(
-    Configuration.transferMode({ ...lowered, TALKTO_TRANSFERS_SERVED_MAX_BYTES: "5000" }).maxBytes,
+    Configuration.transferMode({ ...served, TALKTO_TRANSFERS_SERVED_MAX_BYTES: "5000" }).maxBytes,
     5000,
   );
   for (const raw of ["0", "-1", "1.5", "lots", String(2 ** 30)])
     assert.equal(
-      Configuration.transferMode({ ...lowered, TALKTO_TRANSFERS_SERVED_MAX_BYTES: raw }),
+      Configuration.transferMode({ ...served, TALKTO_TRANSFERS_SERVED_MAX_BYTES: raw }),
       null,
       raw,
     );
-  assert.equal(warn.mock.callCount(), 1);
-  assert.match(warn.mock.calls[0].arguments[0], /TALKTO_TRANSFERS_SERVED_MAX_BYTES/);
-  // Served links need the deployment's transfer key; without a usable one, transfers are off.
   for (const key of [undefined, "not-a-key"])
-    assert.equal(
-      Configuration.transferMode({
-        TRANSFERS: bucket,
-        TALKTO_TRANSFERS_SERVED: "true",
-        TALKTO_TRANSFER_KEY: key,
-      }),
-      null,
-      String(key),
-    );
-  assert.equal(warn.mock.callCount(), 2);
-  assert.match(warn.mock.calls[1].arguments[0], /TALKTO_TRANSFER_KEY/);
+    assert.equal(Configuration.transferMode({ ...served, TALKTO_TRANSFER_KEY: key }), null);
+  for (const value of ["yes", "TRUE", "1"])
+    assert.equal(Configuration.transferMode({ ...served, TALKTO_TRANSFERS_SERVED: value }), null);
+  const said = warn.mock.calls.map((call) => call.arguments[0]);
+  assert.equal(said.length, 3, said.join("\n"));
+  assert.match(said[0], /TALKTO_TRANSFERS_SERVED_MAX_BYTES/);
+  assert.match(said[1], /TALKTO_TRANSFER_KEY/);
+  assert.match(said[2], /TALKTO_TRANSFERS_SERVED must be true/);
 });
 
 test("without the switch a bound bucket offers no transfers", async (t) => {

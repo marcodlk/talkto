@@ -6,11 +6,6 @@ import * as R2 from "./r2.js";
 import * as Transfers from "./transfers.js";
 import * as WakeCrypto from "../wakes/crypto.js";
 
-/**
- * The served store's default limit: celld takes a request body of at most 1 GiB, and one link
- * uploads one object in one request. 1 MiB below it leaves room for nothing to round up past it.
- */
-export const defaultMaxBytes = 2 ** 30 - 2 ** 20;
 /** Where served links live; the route answers only under this prefix. */
 export const pathPrefix = "/v1/transfer-objects/";
 
