@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -257,4 +257,87 @@ test("on narrow screens each file stacks into a block with Download beside it", 
   assert.match(block, /\.ops-files-table tr \{[^}]*display: grid;/);
   assert.match(block, /\.ops-files-action \{[^}]*grid-area: action;/);
   assert.match(block, /\.ops-files-action \.ops-new \{[^}]*min-height: 44px;/, "44px target");
+});
+
+test("on a deployment that serves transfers, the Download link fetches the file itself", async (t) => {
+  const app = await start(t, { transfers: "served" });
+  const account = await app.account();
+  const credential = await app.mcpToken(account.organizationId);
+  const server = await app.server(account.id);
+  const call = (name, args) => app.mcp(credential, name, { serverId: server.id, ...args });
+  const sender = (
+    await call("register_participant", {
+      name: "design-engineer",
+      agentType: "claude-code",
+      requestKey: randomUUID(),
+    })
+  ).data;
+  const bytes = new TextEncoder().encode("# Billing spec\n\nServed through the Worker.\n");
+  const prepared = (
+    await call("prepare_transfer", {
+      participantId: sender.item.id,
+      requestKey: randomUUID(),
+      name: "billing-spec.md",
+      kind: "file",
+      bytes: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    })
+  ).data;
+  const local = (url) => {
+    const parsed = new URL(url);
+    return `${parsed.pathname}${parsed.search}`;
+  };
+  const uploaded = await app.raw(local(prepared.uploadUrl), {
+    method: "PUT",
+    body: bytes,
+    headers: { "content-length": String(bytes.byteLength) },
+  });
+  assert.equal(uploaded.status, 200);
+  await call("complete_transfer", {
+    participantId: sender.item.id,
+    requestKey: randomUUID(),
+    target: { kind: "conversation", conversationId: sender.generalConversationId },
+    transferId: prepared.transferId,
+    body: "For review.",
+  });
+  // The dashboard's own client and call, as the Download button makes it, signed in as Alice.
+  const vite = await createVite({
+    server: { middlewareMode: true, hmr: false },
+    appType: "custom",
+  });
+  t.after(() => vite.close());
+  const { createApi, request } = await vite.ssrLoadModule("/src/api.ts");
+  const token = await app.token();
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const outgoing = new Request(input, init);
+    const headers = new Headers(outgoing.headers);
+    headers.set("authorization", `Bearer ${token}`);
+    return app.raw(local(outgoing.url), {
+      method: outgoing.method,
+      headers,
+      body: outgoing.method === "GET" ? undefined : await outgoing.arrayBuffer(),
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  const api = createApi("https://talkto.test");
+  const link = await request(
+    api.server.downloadTransfer({
+      params: { serverId: server.id, transferId: prepared.transferId },
+    }),
+  );
+  assert.equal(link.data.fileName, "billing-spec.md");
+  const url = new URL(link.data.url);
+  assert.equal(url.origin, "https://talkto.test", "the link is the dashboard's own origin");
+  assert.match(url.pathname, /^\/v1\/transfer-objects\//);
+  // What the browser does with window.location.assign(link): a same-origin GET, saved as named.
+  const file = await app.raw(local(link.data.url));
+  assert.equal(file.status, 200);
+  assert.equal(
+    file.headers.get("content-disposition"),
+    "attachment;filename*=UTF-8''billing-spec.md",
+  );
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
 });
