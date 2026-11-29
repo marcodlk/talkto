@@ -189,6 +189,12 @@ test("a file goes up and comes back through the Worker, byte for byte, as an att
   const head = await s.get(url, { method: "HEAD" });
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("content-length"), String(payload.byteLength));
+  // The bytes share the dashboard's origin, so nothing in them may run or be embedded elsewhere.
+  const part = await s.get(url, { headers: { range: "bytes=0-9" } });
+  for (const served of [response, head, part]) {
+    assert.equal(served.headers.get("content-security-policy"), "default-src 'none'; sandbox");
+    assert.equal(served.headers.get("cross-origin-resource-policy"), "same-origin");
+  }
 });
 
 test("an upload link writes once; a retry after arrival answers 412", async (t) => {

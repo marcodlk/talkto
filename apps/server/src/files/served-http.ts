@@ -338,6 +338,10 @@ export const download = async (
     "accept-ranges": "bytes",
     "cache-control": "private, no-store",
     "x-content-type-options": "nosniff",
+    // The bytes come from this deployment's own origin: a browser that renders them anyway runs
+    // nothing, and no other site may embed them.
+    "content-security-policy": "default-src 'none'; sandbox",
+    "cross-origin-resource-policy": "same-origin",
     etag: object.httpEtag,
   });
   const wanted = range(request.headers.get("range"), size);
