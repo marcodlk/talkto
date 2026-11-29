@@ -40,6 +40,8 @@ export class ReviewFiles extends Context.Service<
     ) => Effect.Effect<void, FilesUnavailable>;
     /** One file's bytes, or null when it is gone. */
     readonly get: (key: string) => Effect.Effect<Uint8Array | null, FilesUnavailable>;
+    /** Remove files no version holds; removing a missing one does nothing. */
+    readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, FilesUnavailable>;
   }
 >()("@talkto/reviews/ReviewFiles") {}
 const fail = (operation: string) => () => new FilesUnavailable({ operation });
@@ -62,12 +64,18 @@ export const fromBucket = (bucket: R2Bucket) =>
             ),
         catch: fail("get"),
       }),
+    remove: (keys) =>
+      Effect.tryPromise({
+        try: () => bucket.delete([...keys]),
+        catch: fail("remove"),
+      }),
   });
 /** A deployment without a bucket: Markdown reviews only. */
 export const unavailable = ReviewFiles.of({
   available: false,
   put: () => Effect.fail(new FilesUnavailable({ operation: "absent" })),
   get: () => Effect.fail(new FilesUnavailable({ operation: "absent" })),
+  remove: () => Effect.void,
 });
 
 /** How long a files address works: at least an hour after it was handed out. */

@@ -71,6 +71,9 @@ export interface ReviewStore {
   ) => Read<Model.SubmissionRow | null>;
   readonly insertSubmission: (row: Model.SubmissionRow) => Read<void>;
 
+  /** The SHA-256 of every file a version of any review holds. */
+  readonly referencedFiles: () => Read<ReadonlySet<string>>;
+
   /** The server's file-address key, made from `fresh` the first time it is asked for. */
   readonly fileKey: (fresh: string) => Read<string>;
 }

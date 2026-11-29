@@ -499,6 +499,14 @@ export const make = ({
           row.createdAt,
         ],
       ),
+    referencedFiles: () =>
+      all(
+        Schema.Struct({ sha256: Schema.String }),
+        `SELECT DISTINCT json_extract(file.value, '$.sha256') AS sha256
+         FROM review_versions, json_each(review_versions.site, '$.files') AS file
+         WHERE review_versions.site IS NOT NULL`,
+        [],
+      ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.sha256)))),
     fileKey: (fresh) =>
       run("INSERT OR IGNORE INTO review_keys(singleton, secret) VALUES(1, ?)", [fresh]).pipe(
         Effect.andThen(

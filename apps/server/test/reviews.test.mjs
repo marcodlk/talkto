@@ -770,6 +770,77 @@ test("an HTML site is published, read and served from its signed address with a 
   assert.equal(forgedFrame.status, 403);
 });
 
+/** Every object of this server's review files in the bucket. */
+const objects = async (s) => {
+  const listed = await (await s.x.bucket()).list({ prefix: `reviews/${s.server.id}/` });
+  return listed.objects.map((item) => item.key).toSorted();
+};
+/** A one-page site no other test publishes, so its objects are its own. */
+const unique = (label) => ({
+  entry: "index.html",
+  files: [{ path: "index.html", text: page("Unique", `<p>${label} ${randomUUID()}</p>`) }],
+});
+
+test("a refused publication or revision writes no files, and a failed one leaves none behind", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish({ markdown: undefined, site: site() })).data.review.id;
+  const kept = await objects(s);
+  assert.ok(kept.length > 0);
+  // Refused before anything is written: no channel, not the author, no such review, final.
+  const nowhere = await s.publish(
+    { markdown: undefined, site: unique("nowhere"), target: { kind: "channel", name: "nowhere" } },
+    true,
+  );
+  assert.equal(nowhere.error.code, "conversation_not_found");
+  const revise = (participantId, reviewId, label) =>
+    s.call(
+      "revise_review_doc",
+      {
+        participantId,
+        requestKey: randomUUID(),
+        reviewId,
+        site: unique(label),
+        note: "Another try.",
+      },
+      true,
+    );
+  assert.equal((await revise(s.critic, id, "foreign")).error.code, "forbidden");
+  assert.equal((await revise(s.author, randomUUID(), "missing")).error.code, "review_not_found");
+  const done = (await s.publish({ title: "Done" })).data.review.id;
+  await s.alice("POST", `${s.root}/people/me/reviews/${done}/withdraw`, {});
+  assert.equal((await revise(s.author, done, "final")).error.code, "review_state_conflict");
+  assert.deepEqual(await objects(s), kept, "a refusal writes nothing");
+  // Two calls with one request key and different files: one is recorded, the other is refused
+  // after its upload, and its files are removed again.
+  const key = randomUUID();
+  const raced = await Promise.all(
+    ["first", "second"].map(async (label) => {
+      const response = await s.x.raw(
+        "/mcp",
+        rpc(
+          "tools/call",
+          {
+            name: "publish_review_doc",
+            arguments: {
+              serverId: s.server.id,
+              participantId: s.author,
+              requestKey: key,
+              target: { kind: "channel", name: "General" },
+              title: "Raced",
+              site: unique(label),
+            },
+          },
+          s.credential,
+        ),
+      );
+      return (await response.json()).result.structuredContent;
+    }),
+  );
+  const codes = raced.map((item) => item.error?.code ?? "published").toSorted();
+  assert.deepEqual(codes, ["idempotency_conflict", "published"]);
+  assert.equal((await objects(s)).length, kept.length + 1, "only the recorded page's object stays");
+});
+
 test("HTML comments anchor to a page and follow it to the next version, or become outdated", async (t) => {
   const s = await setup(t);
   const id = (await s.publish({ markdown: undefined, site: site() })).data.review.id;

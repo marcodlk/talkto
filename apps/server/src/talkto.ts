@@ -483,7 +483,7 @@ const empty = <A>(data: A): M.Outcome<A> => ({
   data,
   included: { participants: [], conversations: [] },
 });
-const participant = Effect.fn("TalkTo.requireParticipant")(function* (
+export const participant = Effect.fn("TalkTo.requireParticipant")(function* (
   tx: Store.Session,
   id: M.ParticipantId,
 ) {

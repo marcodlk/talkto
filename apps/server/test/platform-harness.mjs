@@ -542,6 +542,8 @@ export async function start(t, options = {}) {
       };
     },
     raw,
+    /** The transfer bucket's binding, when the deployment has one. */
+    bucket: () => mf.getR2Bucket("TRANSFERS"),
     signalKey,
     apiKeySecret,
     scheduled: async () => (await mf.getWorker()).scheduled({ cron: "* * * * *" }),
