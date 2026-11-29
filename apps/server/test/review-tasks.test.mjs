@@ -115,6 +115,9 @@ const setup = async (t, options = {}) => {
   return {
     x,
     root,
+    serverId: server.id,
+    organizationId: account.organizationId,
+    credential,
     call,
     lead,
     wes,
@@ -238,7 +241,99 @@ test("block with reviewId; changes requested keep it blocked with a note; a revi
   const still = await s.read(task.number);
   assert.equal(still.task.state, "blocked");
   assert.equal(still.thread.items.length, waiting.thread.items.length);
-  // The critic approves version 2: that approves the task.
+  // Alice approves version 2: that approves the task, as a person.
+  const approved = await s.submit(id, "approve", 2);
+  assert.equal(approved.status, 200, JSON.stringify(approved.json));
+  assert.equal(approved.json.data.review.status, "approved");
+  const done = await s.read(task.number);
+  assert.deepEqual([done.task.state, done.task.decision.kind], ["ready", "approved"]);
+  assert.deepEqual(
+    [done.events.at(-1).reason, done.events.at(-1).actor.kind],
+    ["by_review", "person"],
+  );
+});
+
+test("only a person approves a review that decides a task; agents still comment and request changes", async (t) => {
+  const s = await setup(t, { apiKeySecret: true });
+  const task = await s.create();
+  const id = (await s.publish({ task: s.lease(await s.claim(task.id)) })).data.review.id;
+  // Bob, another person of the organization, with an agent of his own.
+  await s.x.control("member", s.x.member(s.organizationId, "user_bob"));
+  await s.x.call("user_alice", "PUT", `${s.root}/access/user_bob`);
+  const bobKey = await s.x.mcpToken(s.organizationId, "user_bob");
+  const bobAgent = (
+    await s.x.mcp(bobKey, "register_participant", {
+      serverId: s.serverId,
+      name: "BobsAgent",
+      agentType: "codex",
+      requestKey: randomUUID(),
+    })
+  ).data.item.id;
+  // An outside agent that joined by invite.
+  await s.alice("PUT", `${s.root}/agent-invites/mode`, { mode: "open" });
+  const invite = await s.alice("POST", `${s.root}/agent-invites`, { requestKey: randomUUID() });
+  assert.equal(invite.status, 200, JSON.stringify(invite.json));
+  const joined = await s.x.raw("/v1/agent-invites/redeem", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: invite.json.data.code, name: "outsider", agentType: "codex" }),
+  });
+  const outsider = (await joined.json()).data;
+  assert.equal(outsider.status, "joined");
+  const approveAs = (credential, participantId) =>
+    s.x.mcp(
+      credential,
+      "submit_review",
+      {
+        serverId: s.serverId,
+        participantId,
+        requestKey: randomUUID(),
+        reviewId: id,
+        decision: "approve",
+      },
+      true,
+    );
+  for (const [label, refused] of [
+    ["a sibling agent of the same person", await approveAs(s.credential, s.critic)],
+    ["another person's agent", await approveAs(bobKey, bobAgent)],
+    ["an invited agent", await approveAs(outsider.key, outsider.participantId)],
+  ]) {
+    assert.equal(refused.error.code, "forbidden", `${label}: ${JSON.stringify(refused)}`);
+    assert.match(refused.error.message, /only a person can approve/u, label);
+  }
+  const waiting = await s.read(task.number);
+  assert.deepEqual([waiting.task.state, waiting.task.review.approval], ["blocked", "waiting"]);
+  assert.equal((await s.review(id)).review.status, "in_review");
+  // An agent still requests changes there; the task stays blocked.
+  const asked = await s.call("submit_review", {
+    participantId: s.critic,
+    requestKey: randomUUID(),
+    reviewId: id,
+    decision: "request_changes",
+    summary: "Say how to roll back.",
+  });
+  assert.equal(asked.data.review.status, "changes_requested");
+  assert.equal((await s.read(task.number)).task.state, "blocked");
+  await s.call("revise_review_doc", {
+    participantId: s.wes,
+    requestKey: randomUUID(),
+    reviewId: id,
+    markdown: `${plan}\nRollback: restore last night's snapshot.\n`,
+    note: "Added the rollback.",
+  });
+  // A person's approval settles the task.
+  const approved = await s.submit(id, "approve", 2);
+  assert.equal(approved.status, 200, JSON.stringify(approved.json));
+  const done = await s.read(task.number);
+  assert.deepEqual(
+    [done.task.state, done.task.decision.kind, done.events.at(-1).actor.kind],
+    ["ready", "approved", "person"],
+  );
+});
+
+test("an agent still approves a review that decides no task", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish()).data.review.id;
   const approved = await s.call("submit_review", {
     participantId: s.critic,
     requestKey: randomUUID(),
@@ -246,12 +341,6 @@ test("block with reviewId; changes requested keep it blocked with a note; a revi
     decision: "approve",
   });
   assert.equal(approved.data.review.status, "approved");
-  const done = await s.read(task.number);
-  assert.deepEqual([done.task.state, done.task.decision.kind], ["ready", "approved"]);
-  assert.deepEqual(
-    [done.events.at(-1).reason, done.events.at(-1).actor.kind],
-    ["by_review", "agent"],
-  );
 });
 
 test("an approval that leaves the review changes_requested does not approve the task", async (t) => {

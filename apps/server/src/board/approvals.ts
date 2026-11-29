@@ -56,6 +56,12 @@ export type Outcome =
   | { readonly kind: "withdrawn" };
 
 const refused = (message: string) => new E.InvalidInput({ message });
+/** A review that decides a task is approved by a person only, as the task itself is on the Board. */
+export const personOnly = () =>
+  new E.Forbidden({
+    message:
+      "This review decides a task's approval, so only a person can approve it, on the TalkTo dashboard. You can still comment or request changes.",
+  });
 const taskName = (row: Pick<Model.TaskRow, "number">) => `T-${row.number}`;
 
 /**
@@ -150,6 +156,7 @@ export const settle = Effect.fn("Approvals.settle")(function* (
     metered: false,
   });
   if (input.outcome.kind === "changes_requested") return [message];
+  if (input.by.kind !== "person") return yield* personOnly();
   const decision = input.outcome.kind === "approved" ? "approved" : "declined";
   yield* Domain.decide(
     tx,
@@ -157,7 +164,7 @@ export const settle = Effect.fn("Approvals.settle")(function* (
     deps.ids,
     task,
     decision,
-    { kind: input.by.kind === "person" ? "person" : "agent", id: input.by.id },
+    { kind: "person", id: input.by.id },
     "by_review",
     input.at,
   );

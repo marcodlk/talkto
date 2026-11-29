@@ -1705,6 +1705,13 @@ export const layer = Layer.effect(
                 message:
                   "You are this review's author: you cannot approve it or request changes to it. Reply to the threads, or publish a new version with revise_review_doc.",
               });
+            // A review that decides a task stands for a person's approval of it (board/approvals.ts).
+            if (
+              input.kind === "approve" &&
+              actor.kind !== "person" &&
+              (yield* tasksOf(tx, access, [row.id], origin)).has(row.id)
+            )
+              return yield* Approvals.personOnly();
             const current = yield* tx.reviews.submissions(row.id);
             const status = Status.next(
               row.status,
