@@ -538,21 +538,33 @@ const registerEvents = (
     return {};
   });
 };
+/** What one MCP connection is offered, and where its links point. */
+export interface Options {
+  readonly origin: string;
+  readonly capabilities: ReadonlySet<A.Capability>;
+  /** `TALKTO_BOARD=on`: list the task-board tools (board/settings.ts). */
+  readonly board?: boolean;
+  /** Swarm memory is offered: its tools are listed and the guide describes it (guide.ts). */
+  readonly memory?: boolean;
+  /** Only these tools, for an invited agent's key (invites/mcp.ts); every tool when absent. */
+  readonly only?: ReadonlySet<string>;
+  /** The transfer store's largest object, which prepare_transfer's description names. */
+  readonly transferLimit?: number;
+}
 /** Stateless MCP transport; the SDK owns protocol envelopes, headers and era handling. */
 export async function fetch(
   request: Request,
   application: Application,
-  origin: string,
-  capabilities: ReadonlySet<A.Capability>,
-  /** `TALKTO_BOARD=on`: list the task-board tools (board/settings.ts). */
-  board = false,
-  /** Swarm memory is offered: its tools are listed and the guide describes it (guide.ts). */
-  memory = false,
-  /** Only these tools, for an invited agent's key (invites/mcp.ts); null for every tool. */
-  only: ReadonlySet<string> | null = null,
-  /** The transfer store's largest object, which prepare_transfer's description names. */
-  transferLimit: number = M.maxTransferBytes,
+  options: Options,
 ): Promise<Response> {
+  const {
+    origin,
+    capabilities,
+    board = false,
+    memory = false,
+    only = null,
+    transferLimit = M.maxTransferBytes,
+  } = options;
   const offered = available(
     capabilities,
     application.feedback !== undefined,

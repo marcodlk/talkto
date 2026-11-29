@@ -391,12 +391,14 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
           body: payload,
         }),
         app,
-        origin,
-        capabilities(env),
-        BoardSettings.fromEnv(env),
-        BoardSettings.memoryFromEnv(env),
-        InvitesMcp.tools,
-        Configuration.transferLimit(env),
+        {
+          origin,
+          capabilities: capabilities(env),
+          board: BoardSettings.fromEnv(env),
+          memory: BoardSettings.memoryFromEnv(env),
+          only: InvitesMcp.tools,
+          transferLimit: Configuration.transferLimit(env),
+        },
       ).then(finish),
     );
   }
@@ -592,12 +594,13 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
     Mcp.fetch(
       new Request(request.url, { method: request.method, headers: request.headers, body: payload }),
       app,
-      origin,
-      capabilities(env),
-      BoardSettings.fromEnv(env),
-      BoardSettings.memoryFromEnv(env),
-      null,
-      Configuration.transferLimit(env),
+      {
+        origin,
+        capabilities: capabilities(env),
+        board: BoardSettings.fromEnv(env),
+        memory: BoardSettings.memoryFromEnv(env),
+        transferLimit: Configuration.transferLimit(env),
+      },
     ).then(finish),
   );
 });

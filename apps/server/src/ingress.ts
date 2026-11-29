@@ -268,12 +268,13 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
               );
             },
           },
-          config.origin,
-          capabilities(env),
-          BoardSettings.fromEnv(env),
-          BoardSettings.memoryFromEnv(env),
-          null,
-          Configuration.transferLimit(env),
+          {
+            origin: config.origin,
+            capabilities: capabilities(env),
+            board: BoardSettings.fromEnv(env),
+            memory: BoardSettings.memoryFromEnv(env),
+            transferLimit: Configuration.transferLimit(env),
+          },
         );
       }
       const forwarded = new Request(url, { method: request.method, headers, body });
