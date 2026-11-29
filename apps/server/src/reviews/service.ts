@@ -296,12 +296,13 @@ const latest = (values: ReadonlyArray<M.Timestamp>, fallback: M.Timestamp) =>
   values.toSorted().at(-1) ?? fallback;
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
+// Version 2 pages on when a review was published; a version 1 cursor (by last change) is refused.
 const ListCursor = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
   serverId: M.ServerId,
   kind: Schema.Literal("review_list"),
   status: Schema.NullOr(RV.Status),
-  updatedAt: M.Count,
+  createdAt: M.Count,
   id: M.ReviewId,
 });
 const encode = (value: typeof ListCursor.Type) =>
@@ -1473,7 +1474,7 @@ export const layer = Layer.effect(
             yield* readerCheck(tx, reader);
             const rows = yield* tx.reviews.list({
               status,
-              after: after === null ? null : { updatedAt: after.updatedAt, id: after.id },
+              after: after === null ? null : { createdAt: after.createdAt, id: after.id },
               limit: limit + 1,
             });
             const page = rows.slice(0, limit);
@@ -1499,11 +1500,11 @@ export const layer = Layer.effect(
                 nextCursor:
                   rows.length > limit && last !== undefined
                     ? encode({
-                        version: 1,
+                        version: 2,
                         serverId: access.serverId,
                         kind: "review_list",
                         status,
-                        updatedAt: last.updatedAt,
+                        createdAt: last.createdAt,
                         id: last.id,
                       })
                     : null,

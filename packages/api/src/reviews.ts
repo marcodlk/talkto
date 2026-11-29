@@ -807,7 +807,7 @@ export const ReviewDetail = Schema.Struct({
 }).annotate({ identifier: "ReviewDetail" });
 /** Parsed detail. */
 export interface ReviewDetail extends Schema.Schema.Type<typeof ReviewDetail> {}
-/** A page of documents, most recently changed first. */
+/** A page of documents, newest first. */
 export const ReviewList = Schema.Struct({
   items: Schema.Array(ReviewSummary),
   nextCursor: Schema.NullOr(M.Cursor),
@@ -901,5 +901,5 @@ export const descriptions = {
   [resolveToolName]:
     "Resolve a comment thread on a review as your explicitly selected participantId, once it is addressed; state open reopens a resolved thread. Only the thread's author or the review's author may; anyone else is refused as forbidden and can reply instead. An outdated thread stays outdated. Changing nothing is not an error.",
   [listToolName]:
-    "List a server's reviews as your explicitly selected participantId, most recently changed first, optionally by status (in_review, changes_requested, approved, withdrawn), up to 100 with a continuation cursor. Each shows its title, format, author, current version and open threads. One read.",
+    "List a server's reviews as your explicitly selected participantId, newest first, optionally by status (in_review, changes_requested, approved, withdrawn), up to 100 with a continuation cursor. Each shows its title, format, author, current version and open threads. One read.",
 } as const;

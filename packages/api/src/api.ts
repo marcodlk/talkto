@@ -555,7 +555,7 @@ const server = HttpApiGroup.make("server")
       error: errors,
     }).annotate(
       OpenApi.Description,
-      "Website sessions and the person's API keys only: the server's reviews, most recently changed first, optionally by status (in_review, changes_requested, approved, withdrawn). limit 1–100, default 50. 409 reviews_off where the deployment offers no reviews. One read.",
+      "Website sessions and the person's API keys only: the server's reviews, newest first, optionally by status (in_review, changes_requested, approved, withdrawn). limit 1–100, default 50. 409 reviews_off where the deployment offers no reviews. One read.",
     ),
     HttpApiEndpoint.get("getReview", "/v1/servers/:serverId/reviews/:reviewId", {
       params: { ...params, reviewId: M.ReviewId },

@@ -919,6 +919,38 @@ test("only a call that carries a review's files may send more than an ordinary r
   assert.equal((await published.json()).result.structuredContent.error, undefined);
 });
 
+test("the review list pages newest first and skips none that change while it is read", async (t) => {
+  const s = await setup(t);
+  const ids = [];
+  for (const title of ["First", "Second", "Third"])
+    ids.push((await s.publish({ title })).data.review.id);
+  const page = (cursor) =>
+    s.call(
+      "list_review_docs",
+      cursor === null
+        ? { participantId: s.critic, limit: 1 }
+        : { participantId: s.critic, limit: 1, cursor },
+    );
+  const first = await page(null);
+  assert.deepEqual(
+    first.data.items.map((item) => item.id),
+    [ids[2]],
+  );
+  // The oldest review changes while the list is read: it is still on a later page, once.
+  assert.equal(
+    (await draft(s, s.alice, ids[0], "Remove the cross-region read", "Why?")).status,
+    200,
+  );
+  assert.equal((await submit(s, s.alice, ids[0], "comment")).status, 200);
+  const seen = [...first.data.items.map((item) => item.id)];
+  for (let cursor = first.data.nextCursor ?? null; cursor !== null;) {
+    const next = await page(cursor);
+    seen.push(...next.data.items.map((item) => item.id));
+    cursor = next.data.nextCursor ?? null;
+  }
+  assert.deepEqual(seen, [ids[2], ids[1], ids[0]]);
+});
+
 /** Every object of this server's review files in the bucket. */
 const objects = async (s) => {
   const listed = await (await s.x.bucket()).list({ prefix: `reviews/${s.server.id}/` });

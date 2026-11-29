@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLinkProps, useNavigate } from "@tanstack/react-router";
 import { Schema } from "effect";
 import type * as P from "@talkto/api/platform";
 import type * as M from "@talkto/api/models";
+import type * as RV from "@talkto/api/reviews";
 import { request } from "./api.js";
 import { AppLink, Notice } from "./components.js";
 import { useHuman, useServices } from "./session.js";
@@ -22,6 +23,16 @@ import "./reviews.css";
 const isBack = Schema.is(Schema.Struct({ type: Schema.Literal("talkto.review.back") }));
 /** How often the list checks for new reviews and changed statuses. */
 const refreshEvery = 10_000;
+/** Reviews a page of the list holds; "Load more" asks for the next. */
+const pageSize = 50;
+const firstPage: M.Cursor | null = null;
+/** The list's query: one status or all, after a page's cursor. */
+const listQuery = (shown: Shown, cursor: M.Cursor | null): RV.ListReviewsQuery => {
+  if (shown === "all") return cursor === null ? { limit: pageSize } : { cursor, limit: pageSize };
+  return cursor === null
+    ? { status: shown, limit: pageSize }
+    : { status: shown, cursor, limit: pageSize };
+};
 const statuses = [
   ["all", "All"],
   ["in_review", "In review"],
@@ -42,7 +53,7 @@ export function useReviewsOffered() {
   return session.data?.data.connection.reviews === true;
 }
 
-/** The server's reviews, most recently changed first, by status. */
+/** The server's reviews, newest first, by status, a page at a time. */
 export function Reviews({
   accountId,
   server,
@@ -54,23 +65,26 @@ export function Reviews({
   const user = useHuman();
   const path = useServerPath(accountId, server.id);
   const [shown, setShown] = useState<Shown>("all");
-  const result = useQuery({
+  const result = useInfiniteQuery({
     queryKey: ["human", user.id, accountId, server.id, "reviews", shown],
-    queryFn: ({ signal }) =>
+    initialPageParam: firstPage,
+    queryFn: ({ pageParam, signal }) =>
       request(
         api.server.listReviews({
           params: { serverId: server.id },
-          query: shown === "all" ? { limit: 100 } : { status: shown, limit: 100 },
+          query: listQuery(shown, pageParam),
         }),
         signal,
       ),
+    getNextPageParam: (last) => last.data.nextCursor ?? undefined,
     refetchInterval: refreshEvery,
     refetchIntervalInBackground: false,
   });
+  const pages = result.data?.pages ?? [];
   const names = new Map(
-    (result.data?.included.participants ?? []).map((item) => [item.id, item.name]),
+    pages.flatMap((page) => page.included.participants).map((item) => [item.id, item.name]),
   );
-  const items = result.data?.data.items ?? [];
+  const items = pages.flatMap((page) => page.data.items);
   return (
     <section className="reviews" aria-labelledby="reviews-title">
       <div className="reviews-head">
@@ -138,6 +152,18 @@ export function Reviews({
             ))}
           </tbody>
         </table>
+      )}
+      {result.hasNextPage && (
+        <p className="reviews-more">
+          <button
+            type="button"
+            className="text-button"
+            disabled={result.isFetchingNextPage}
+            onClick={() => void result.fetchNextPage()}
+          >
+            {result.isFetchingNextPage ? "Loading…" : "Load more"}
+          </button>
+        </p>
       )}
     </section>
   );

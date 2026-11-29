@@ -30,9 +30,12 @@ CREATE TABLE IF NOT EXISTS review_docs (
   CHECK ((status = 'withdrawn') = (withdrawn_at IS NOT NULL
     AND withdrawn_by_participant_id IS NOT NULL AND withdrawn_message_id IS NOT NULL))
 ) STRICT;
--- The dashboard's list and list_review_docs: most recently changed first, by status or all.
-CREATE INDEX IF NOT EXISTS review_docs_updated ON review_docs(updated_at, id);
-CREATE INDEX IF NOT EXISTS review_docs_status ON review_docs(status, updated_at, id);
+-- The dashboard's list and list_review_docs: newest first, by status or all. Paged on when a
+-- review was published, which never changes, so a page never skips or repeats one.
+DROP INDEX IF EXISTS review_docs_updated;
+DROP INDEX IF EXISTS review_docs_status;
+CREATE INDEX IF NOT EXISTS review_docs_created ON review_docs(created_at, id);
+CREATE INDEX IF NOT EXISTS review_docs_status_created ON review_docs(status, created_at, id);
 
 -- Every version's whole body, kept as history: its Markdown, or for an HTML version the manifest of
 -- its files (JSON: the entry page and each file's path, type, size and SHA-256). The files' bytes

@@ -6,10 +6,10 @@ import type * as Model from "./model.js";
 
 type Read<A> = Effect.Effect<A, StorageUnavailable>;
 
-/** Filters of a review list: a status or all, after a (updated_at, id) key, most recent first. */
+/** Filters of a review list: a status or all, after a (created_at, id) key, newest first. */
 export interface ListFilter {
   readonly status: RV.Status | null;
-  readonly after: { readonly updatedAt: number; readonly id: M.ReviewId } | null;
+  readonly after: { readonly createdAt: number; readonly id: M.ReviewId } | null;
   readonly limit: number;
 }
 

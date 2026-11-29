@@ -287,13 +287,13 @@ export const make = ({
         bindings.push(filter.status);
       }
       if (filter.after !== null) {
-        where.push("(updated_at<? OR (updated_at=? AND id<?))");
-        bindings.push(filter.after.updatedAt, filter.after.updatedAt, filter.after.id);
+        where.push("(created_at<? OR (created_at=? AND id<?))");
+        bindings.push(filter.after.createdAt, filter.after.createdAt, filter.after.id);
       }
       return all(
         Model.DocRow,
         `SELECT ${docColumns} FROM review_docs ${where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`}
-         ORDER BY updated_at DESC, id DESC LIMIT ?`,
+         ORDER BY created_at DESC, id DESC LIMIT ?`,
         [...bindings, filter.limit],
       );
     },
