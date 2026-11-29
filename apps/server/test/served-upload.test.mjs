@@ -129,3 +129,31 @@ test("a whole upload is stored once and its lease released", async () => {
   assert.deepEqual(store.deleted, []);
   assert.deepEqual(held.calls, ["begin", "end"]);
 });
+
+/** A bucket holding `payload` whose ranged reads fail `failures` times before they work. */
+const flaky = (payload, failures) => {
+  let left = failures;
+  return {
+    head: async () => ({ size: payload.byteLength, httpEtag: '"e"' }),
+    get: async (key, { range }) => {
+      if (left-- > 0) throw new Error("read timed out");
+      const bytes = payload.subarray(range.offset, range.offset + range.length);
+      return { arrayBuffer: async () => bytes.slice().buffer };
+    },
+  };
+};
+const get = new Request("https://talkto.test/download");
+
+test("a download rides out a failed bucket read", async () => {
+  const ServedHttp = await load("../src/files/served-http.ts");
+  const payload = randomBytes(5000);
+  const response = await ServedHttp.download(get, flaky(payload, 2), "k", null, meta);
+  assert.equal(response.status, 200);
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array(payload));
+});
+
+test("a bucket that keeps failing ends the download instead of serving a short body", async () => {
+  const ServedHttp = await load("../src/files/served-http.ts");
+  const response = await ServedHttp.download(get, flaky(randomBytes(5000), 10), "k", null, meta);
+  await assert.rejects(response.arrayBuffer());
+});

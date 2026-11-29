@@ -274,6 +274,27 @@ export const range = (header: string | null, size: number): Range => {
   return { start, end: last === "" ? size - 1 : Math.min(Number(last), size - 1) };
 };
 
+/** How many times one chunk is read before the download gives up, and the pause between. */
+const chunkTries = 3;
+const chunkRetryMillis = 250;
+/**
+ * One ranged chunk, read again after a short pause when the store fails: one slow S3 request
+ * should not end a long download. A missing object is not retried.
+ */
+const readChunk = async (bucket: R2Bucket, key: string, offset: number, length: number) => {
+  for (let tries = 1; ; tries++) {
+    let part: R2ObjectBody | null;
+    try {
+      part = await bucket.get(key, { range: { offset, length } });
+      if (part !== null) return new Uint8Array(await part.arrayBuffer());
+    } catch (cause) {
+      if (tries === chunkTries) throw cause;
+      await pause(chunkRetryMillis);
+      continue;
+    }
+    throw new Error("The transfer object is gone.");
+  }
+};
 /** Bytes `from` up to `to` of `key`, read from the bucket one buffered ranged chunk at a time. */
 const chunked = (bucket: R2Bucket, key: string, from: number, to: number) => {
   let offset = from;
@@ -285,9 +306,7 @@ const chunked = (bucket: R2Bucket, key: string, from: number, to: number) => {
         if (at === buffer.byteLength) {
           if (offset === to) return controller.close();
           const length = Math.min(chunkBytes, to - offset);
-          const part = await bucket.get(key, { range: { offset, length } });
-          if (part === null) throw new Error("The transfer object is gone.");
-          buffer = new Uint8Array(await part.arrayBuffer());
+          buffer = await readChunk(bucket, key, offset, length);
           if (buffer.byteLength !== length) throw new Error("The transfer object changed.");
           offset += length;
           at = 0;
@@ -302,7 +321,7 @@ const chunked = (bucket: R2Bucket, key: string, from: number, to: number) => {
 };
 
 /** Read the object as an attachment: the whole object, one range of it, or (HEAD) its size. */
-const download = async (
+export const download = async (
   request: Request,
   bucket: R2Bucket,
   key: string,
@@ -333,7 +352,9 @@ const download = async (
   headers.set("content-length", String(end + 1 - start));
   const status = wanted === null ? 200 : 206;
   if (request.method === "HEAD") return new Response(null, { status, headers });
-  // A fixed length lets the runtime send Content-Length, so a client can tell a cut-off body.
+  // The fixed length makes the body fail rather than end early if a chunk cannot be read. On
+  // Cloudflare it also lets the runtime send Content-Length; celld drops Content-Length from
+  // every Worker response but HEAD, so there the body is chunked and curl resumes with -C -.
   const length = end + 1 - start;
   return new Response(
     chunked(bucket, key, start, end + 1).pipeThrough(new FixedLengthStream(length)),
