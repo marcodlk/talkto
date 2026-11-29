@@ -87,26 +87,84 @@ const decodeEntities = (text: string) =>
     return entities.get(name.toLowerCase()) ?? whole;
   });
 /** Elements whose content a reader never sees as text. */
-const hidden = /<(script|style|template|noscript|head|object|iframe)\b[\s\S]*?<\/\1\s*>/giu;
+const hidden = new Set(["script", "style", "template", "noscript", "head", "object", "iframe"]);
 /** Elements that start a new line or cell: their tags read as a space. */
-const blocks =
-  /<\/?(?:address|article|aside|blockquote|br|dd|details|div|dl|dt|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul|button|label|option)\b[^>]*>/giu;
+const blocks = new Set([
+  ..."address article aside blockquote br dd details div dl dt figcaption figure footer form".split(
+    " ",
+  ),
+  ..."h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section summary table tbody td tfoot th".split(
+    " ",
+  ),
+  ..."thead tr ul button label option".split(" "),
+]);
+const isNameChar = (char: string | undefined) => char !== undefined && /[A-Za-z0-9]/u.test(char);
+/** The tag name starting at `at` (after `<` and any `/`), lowercase. */
+const nameAt = (lower: string, at: number) => {
+  let end = at;
+  while (isNameChar(lower[end])) end += 1;
+  return lower.slice(at, end);
+};
+/** Where the end tag `</name …>` of a hidden element closes, from `from`, or -1. */
+const closingOf = (lower: string, name: string, from: number) => {
+  for (
+    let at = lower.indexOf(`</${name}`, from);
+    at !== -1;
+    at = lower.indexOf(`</${name}`, at + 1)
+  ) {
+    let next = at + 2 + name.length;
+    if (isNameChar(lower[next])) continue;
+    while (/\s/u.test(lower[next] ?? "")) next += 1;
+    if (lower[next] === ">") return next + 1;
+  }
+  return -1;
+};
 
 /**
  * The text a page shows before its scripts run: no head, scripts, styles or comments; block
  * elements separate words, inline ones do not; entities decoded and whitespace runs as one space.
- * Comments on a page anchor to this text, so a quote a script wrote is not found in it.
+ * Comments on a page anchor to this text, so a quote a script wrote is not found in it. One pass
+ * over the HTML: an unclosed comment or hidden element hides the rest of the page, as a browser
+ * reads it, and the time taken is proportional to the page whatever it holds.
  */
-export const pageText = (html: string) =>
-  decodeEntities(
-    html
-      .replace(/<!--[\s\S]*?-->/gu, " ")
-      .replace(hidden, " ")
-      .replace(blocks, " ")
-      .replace(/<[^>]*>/gu, ""),
-  )
-    .replace(/\s+/gu, " ")
-    .trim();
+export const pageText = (html: string) => {
+  const lower = html.toLowerCase();
+  const parts: Array<string> = [];
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf("<", at);
+    if (open === -1) {
+      parts.push(html.slice(at));
+      break;
+    }
+    parts.push(html.slice(at, open));
+    if (html.startsWith("<!--", open)) {
+      const close = html.indexOf("-->", open + 4);
+      if (close === -1) break;
+      parts.push(" ");
+      at = close + 3;
+      continue;
+    }
+    const close = html.indexOf(">", open + 1);
+    // No `>` from here on: what is left is text.
+    if (close === -1) {
+      parts.push(html.slice(open));
+      break;
+    }
+    const slash = html[open + 1] === "/";
+    const name = nameAt(lower, open + (slash ? 2 : 1));
+    if (!slash && hidden.has(name)) {
+      const end = closingOf(lower, name, close + 1);
+      if (end === -1) break;
+      parts.push(" ");
+      at = end;
+      continue;
+    }
+    if (blocks.has(name)) parts.push(" ");
+    at = close + 1;
+  }
+  return decodeEntities(parts.join("")).replace(/\s+/gu, " ").trim();
+};
 
 /** A quote as page text holds it: whitespace runs as one space, trimmed. */
 export const normalizeQuote = (quote: string) => quote.replace(/\s+/gu, " ").trim();

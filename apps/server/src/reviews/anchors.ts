@@ -36,26 +36,102 @@ const occurrences = (body: string, quote: string) => {
   return found;
 };
 
-const escape = (char: string) => char.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
-/** Inline Markdown a rendered page drops: emphasis marks, code ticks, link brackets and targets. */
-const inlineSyntax = String.raw`(?:[*_~\x60]|\]\([^)\s]*\)|[[\]]|<[^>\n]*>)*`;
-/** Between words: whitespace, with block markers (`#`, `>`, list bullets and numbers) a page drops. */
-const blockGap = String.raw`(?:\s|[#>*+-]|\d+\.)*\s(?:\s|[#>*+-]|\d+\.)*`;
+/** Block markers a page drops next to the whitespace between words: headings, quotes, bullets. */
+const isMarker = (char: string) => char === "#" || char === ">" || char === "+" || char === "-";
+const isSpace = (char: string) => /\s/u.test(char);
+const isDigit = (char: string) => char >= "0" && char <= "9";
+/** Inline Markdown characters a rendered page drops: emphasis marks, code ticks, link brackets. */
+const isInline = (char: string) =>
+  char === "*" || char === "_" || char === "~" || char === "`" || char === "[" || char === "]";
+
+/** For each position, the index of the next character that `test` accepts, or the length. */
+const nextWhere = (text: string, test: (char: string) => boolean) => {
+  const next = new Int32Array(text.length + 1);
+  next[text.length] = text.length;
+  for (let i = text.length - 1; i >= 0; i--) next[i] = test(text[i] ?? "") ? i : (next[i + 1] ?? 0);
+  return next;
+};
+
 /**
- * The places a quote copied from the rendered page appears in the Markdown: each word's characters
- * in order, with inline syntax allowed between them and whitespace matching any block gap.
+ * What a rendered page shows of some Markdown, with where each of its characters came from: inline
+ * syntax (emphasis, code ticks, link brackets and targets, tags) dropped, and every run of
+ * whitespace and block markers (`#`, `>`, bullets, `1.`) that holds whitespace read as one space.
+ * One pass over the text, so a quote is matched in time proportional to the text.
+ */
+const project = (text: string) => {
+  const nextClose = nextWhere(text, (char) => char === ">" || char === "\n");
+  const nextParen = nextWhere(text, (char) => char === ")" || isSpace(char));
+  const chars: Array<string> = [];
+  /** The text offsets a projected character starts and ends at. */
+  const starts: Array<number> = [];
+  const ends: Array<number> = [];
+  const emit = (char: string, from: number, to: number) => {
+    chars.push(char);
+    starts.push(from);
+    ends.push(to);
+  };
+  let i = 0;
+  while (i < text.length) {
+    const char = text[i] ?? "";
+    // A link target `](…)` or a tag `<…>` on one line: dropped whole.
+    if (char === "]" && text[i + 1] === "(") {
+      const close = nextParen[i + 2] ?? text.length;
+      if (text[close] === ")") {
+        i = close + 1;
+        continue;
+      }
+    }
+    if (char === "<") {
+      const close = nextClose[i + 1] ?? text.length;
+      if (text[close] === ">") {
+        i = close + 1;
+        continue;
+      }
+    }
+    if (isInline(char)) {
+      i += 1;
+      continue;
+    }
+    // A run of whitespace, markers and list numbers: one space when it holds whitespace.
+    let j = i;
+    let spaced = false;
+    for (;;) {
+      const at = text[j] ?? "";
+      if (isSpace(at)) {
+        spaced = true;
+        j += 1;
+      } else if (isMarker(at) || at === "*") j += 1;
+      else if (isDigit(at)) {
+        let k = j;
+        while (isDigit(text[k] ?? "")) k += 1;
+        if (text[k] !== ".") break;
+        j = k + 1;
+      } else break;
+    }
+    if (spaced) {
+      emit(" ", i, j);
+      i = j;
+      continue;
+    }
+    emit(char, i, i + 1);
+    i += 1;
+  }
+  return { text: chars.join(""), starts, ends };
+};
+
+/**
+ * The places a quote copied from the rendered page appears in the Markdown: the quote and the
+ * Markdown compared as the page shows them (`project`), each place mapped back to the Markdown.
  */
 const tolerantOccurrences = (body: string, quote: string) => {
-  const words = quote.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0 || quote.length > tolerantLimit) return [];
-  const pattern = words
-    .map((word) => [...word].map(escape).join(inlineSyntax))
-    .join(`${inlineSyntax}${blockGap}${inlineSyntax}`);
-  const found: Array<{ readonly start: number; readonly end: number }> = [];
-  const expression = new RegExp(pattern, "gu");
-  for (const match of body.matchAll(expression))
-    found.push({ start: match.index, end: match.index + match[0].length });
-  return found;
+  if (quote.length > tolerantLimit) return [];
+  const wanted = project(quote).text.trim();
+  if (wanted === "") return [];
+  const shown = project(body);
+  return occurrences(shown.text, wanted).map((place) => ({
+    start: shown.starts[place.start] ?? 0,
+    end: shown.ends[place.end - 1] ?? 0,
+  }));
 };
 
 /** What a page shows of some Markdown: inline syntax gone and whitespace runs as one space. */

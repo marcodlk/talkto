@@ -9,6 +9,7 @@ import { load } from "./sources.mjs";
 
 const Status = await load("../src/reviews/status.ts");
 const Anchors = await load("../src/reviews/anchors.ts");
+const Site = await load("../src/reviews/site.ts");
 
 test("a request for changes on the current version moves a review to changes_requested", () => {
   assert.equal(Status.next("in_review", { kind: "request_changes" }), "changes_requested");
@@ -95,6 +96,56 @@ test("a new comment's quote is placed exactly, or across Markdown syntax from th
     "Copy the `orders` table into the new cluster with **logical replication**.",
   );
   assert.deepEqual(Anchors.locate(plan, { quote: "Drop the old cluster." }), { kind: "missing" });
+});
+
+test("a quote copied from the page matches across links, headings, lists and tags", () => {
+  const body = `# Rollout
+
+1. Read the [runbook](https://wiki.example/runbook) before you start.
+2. Run \`deploy --canary\`, then <kbd>Enter</kbd>.
+
+- Watch the error rate.
+`;
+  const across = Anchors.locate(body, { quote: "Rollout Read the runbook before" });
+  assert.equal(across.kind, "found");
+  assert.equal(
+    across.anchor.exact,
+    "Rollout\n\n1. Read the [runbook](https://wiki.example/runbook) before",
+  );
+  const tagged = Anchors.locate(body, { quote: "then Enter." });
+  assert.equal(tagged.anchor.exact, "then <kbd>Enter</kbd>.");
+  const listed = Anchors.locate(body, { quote: "then Enter. Watch the error" });
+  assert.equal(listed.anchor.exact, "then <kbd>Enter</kbd>.\n\n- Watch the error");
+  assert.deepEqual(Anchors.locate(body, { quote: "Read the runbook after" }), { kind: "missing" });
+});
+
+test("matching a quote takes time in proportion to the text, whatever the text holds", () => {
+  const limit = 200;
+  for (const [label, body, quote] of [
+    ["a long run of spaces", `a${" ".repeat(250_000)}b`, "a c"],
+    ["block markers and spaces", `a${" - 1.".repeat(40_000)}b`, "a c"],
+    ["unclosed tags", `${"<".repeat(250_000)}x`, "x y"],
+    ["unclosed link targets", `${"](".repeat(120_000)}x`, "x y"],
+    ["syntax between letters", `${"a*".repeat(120_000)}`, "a a b"],
+  ]) {
+    const started = performance.now();
+    const located = Anchors.locate(body, { quote });
+    const took = performance.now() - started;
+    assert.equal(located.kind, "missing", label);
+    assert.ok(took < limit, `${label}: ${Math.round(took)} ms`);
+  }
+  // A page's text, which page quotes are matched in, is read the same way.
+  for (const [label, html] of [
+    ["unclosed tags", "<".repeat(500_000)],
+    ["unclosed comments", "<!--".repeat(200_000)],
+    ["unclosed scripts", "<script>".repeat(100_000)],
+    ["unclosed end tags", `<style>${"</style ".repeat(100_000)}`],
+  ]) {
+    const started = performance.now();
+    Site.pageText(html);
+    const took = performance.now() - started;
+    assert.ok(took < limit, `${label}: ${Math.round(took)} ms`);
+  }
 });
 
 test("a repeated quote needs its context to say which place it is", () => {
@@ -193,7 +244,6 @@ test("a comment-only submission keeps the status it found and is no request for 
 
 const RV = await import("@talkto/api/reviews");
 const { Schema } = await import("effect");
-const Site = await load("../src/reviews/site.ts");
 const Files = await load("../src/reviews/files.ts");
 const decodeSite = (value) => Schema.decodeUnknownExit(RV.Site)(value);
 const refused = (value) => {
