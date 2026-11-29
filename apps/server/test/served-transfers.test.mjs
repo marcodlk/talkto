@@ -164,6 +164,17 @@ test("prepare_transfer refuses an object over the store's limit and takes one at
   assert.equal((await s.put(data.uploadUrl, new Uint8Array(1000))).status, 200);
 });
 
+test("prepare_transfer holds a folder's file list to the same limit", async (t) => {
+  const s = await setup(t, { servedMaxBytes: 1000 });
+  const folder = { name: "site", kind: "folder", fileCount: 1 };
+  const refused = await s.prepare(new Uint8Array(500), { ...folder, manifestBytes: 2000 }, true);
+  assert.equal(refused.error.code, "invalid_input");
+  assert.match(refused.error.message, /file list/);
+  assert.match(refused.error.message, /2000 bytes/);
+  const { data } = await s.prepare(new Uint8Array(500), { ...folder, manifestBytes: 1000 });
+  assert.equal((await s.put(data.manifestUploadUrl, new Uint8Array(1000))).status, 200);
+});
+
 test("a file goes up and comes back through the Worker, byte for byte, as an attachment", async (t) => {
   const s = await setup(t);
   const payload = randomBytes(70_000);

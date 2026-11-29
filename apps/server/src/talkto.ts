@@ -2179,9 +2179,14 @@ export const layer = Layer.effect(
       }),
       prepareTransfer: Effect.fn("TalkTo.prepareTransfer")(function* (access, input) {
         const maxBytes = yield* transfers.maxBytes;
+        const limit = `This deployment takes at most ${maxBytes} bytes (${Transfers.describeBytes(maxBytes)}) per object`;
         if (input.bytes > maxBytes)
           return yield* new E.InvalidInput({
-            message: `This deployment takes at most ${maxBytes} bytes (${Transfers.describeBytes(maxBytes)}) per file or packed folder; this one is ${input.bytes} bytes. Send something smaller, or split it into several transfers.`,
+            message: `${limit}; this file or packed folder is ${input.bytes} bytes. Send something smaller, or split it into several transfers.`,
+          });
+        if (input.kind === "folder" && input.manifestBytes > maxBytes)
+          return yield* new E.InvalidInput({
+            message: `${limit}; this folder's file list is ${input.manifestBytes} bytes. Split the folder into several transfers.`,
           });
         const newId = M.TransferId.make(yield* ids.uuid());
         const at = yield* now;
