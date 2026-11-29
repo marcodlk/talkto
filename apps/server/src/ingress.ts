@@ -3,8 +3,8 @@ import * as A from "@talkto/api/agent";
 import * as Mcp from "./mcp.js";
 import * as BoardSettings from "./board/settings.js";
 import * as ReviewSettings from "./reviews/settings.js";
+import * as BodyLimit from "./reviews/body-limit.js";
 import * as ReviewRoute from "./reviews/route.js";
-import * as RV from "@talkto/api/reviews";
 import * as McpEvents from "./wakes/mcp-events.js";
 import * as Signals from "./signals.js";
 import { OpenApi } from "effect/unstable/httpapi";
@@ -146,10 +146,10 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
       headers.set("x-talkto-request-id", meta.requestId);
       headers.delete("authorization");
       let body: Uint8Array | null = null;
-      // MCP calls carry a review's files when reviews are on.
+      // MCP calls that carry a review's files may be larger when reviews are on (body-limit.ts).
       const limit =
-        url.pathname === "/mcp" && ReviewSettings.fromEnv(env)
-          ? RV.maxRequestBytes
+        url.pathname === "/mcp"
+          ? BodyLimit.readLimit(ReviewSettings.fromEnv(env), maximumRequestBytes)
           : maximumRequestBytes;
       if (request.body !== null) {
         const reader = request.body.getReader();
@@ -187,6 +187,13 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
           body.set(chunk, offset);
           offset += chunk.byteLength;
         }
+        if (url.pathname === "/mcp" && !BodyLimit.fits(body, maximumRequestBytes))
+          return Responses.failure(
+            413,
+            "request_too_large",
+            `The HTTP request body exceeds ${maximumRequestBytes.toLocaleString("en-US")} bytes.`,
+            responseMeta,
+          );
       }
       if (url.pathname === "/mcp") {
         if (request.headers.has("origin") && request.headers.get("origin") !== config.origin)

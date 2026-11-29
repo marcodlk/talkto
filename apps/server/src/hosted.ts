@@ -3,8 +3,8 @@ import * as A from "@talkto/api/agent";
 import * as Mcp from "./mcp.js";
 import * as BoardSettings from "./board/settings.js";
 import * as ReviewSettings from "./reviews/settings.js";
+import * as BodyLimit from "./reviews/body-limit.js";
 import * as ReviewRoute from "./reviews/route.js";
-import * as RV from "@talkto/api/reviews";
 import { present } from "./present.js";
 import * as Signals from "./signals.js";
 import * as SignalGuard from "./signal-guard.js";
@@ -124,9 +124,20 @@ const platformPath = (path: string) =>
   /^\/v1\/servers\/[^/]+\/access(?:\/|$)/.test(path);
 /** The largest request body most routes read. */
 const defaultBodyBytes = 131072;
-/** MCP calls carry a review's files when reviews are on (packages/api/src/reviews.ts). */
+/** MCP calls that carry a review's files may be larger when reviews are on (body-limit.ts). */
 const mcpBodyBytes = (env: Env) =>
-  ReviewSettings.fromEnv(env) ? RV.maxRequestBytes : defaultBodyBytes;
+  BodyLimit.readLimit(ReviewSettings.fromEnv(env), defaultBodyBytes);
+/** An MCP request body, or the limit it is past: the larger one only for a call with files. */
+const mcpBody = (request: Request, env: Env) =>
+  body(request, mcpBodyBytes(env)).pipe(
+    Effect.map((payload) =>
+      payload === "too_large"
+        ? { tooLarge: mcpBodyBytes(env) }
+        : BodyLimit.fits(payload, defaultBodyBytes)
+          ? { payload }
+          : { tooLarge: defaultBodyBytes },
+    ),
+  );
 const tooLarge = (limit: number, meta: Envelope.Meta) =>
   Responses.failure(
     413,
@@ -334,8 +345,9 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
     );
   }
   if (invited !== undefined) {
-    const payload = yield* body(request, mcpBodyBytes(env));
-    if (payload === "too_large") return finish(tooLarge(mcpBodyBytes(env), meta));
+    const read = yield* mcpBody(request, env);
+    if ("tooLarge" in read) return finish(tooLarge(read.tooLarge, meta));
+    const payload = read.payload;
     // No feedback (a signed-in person's), no discovery: every call names its one server, and the
     // server object decides each operation for the invited principal (`Actors.mayRun`).
     const app: Mcp.Application = {
@@ -447,8 +459,9 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
           "This TalkTo sign-in was signed out on the Signed-in computers page. Sign in again to reconnect.",
       }),
     );
-  const payload = yield* body(request, mcpBodyBytes(env));
-  if (payload === "too_large") return finish(tooLarge(mcpBodyBytes(env), meta));
+  const read = yield* mcpBody(request, env);
+  if ("tooLarge" in read) return finish(tooLarge(read.tooLarge, meta));
+  const payload = read.payload;
   const actor = verified.success;
   const app: Mcp.Application = {
     feedback: (input, requestMeta) =>

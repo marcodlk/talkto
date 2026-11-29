@@ -863,6 +863,36 @@ test("a comment on an element follows that element, not its words elsewhere on t
   );
 });
 
+test("only a call that carries a review's files may send more than an ordinary request", async (t) => {
+  const s = await setup(t);
+  const call = (name, args) =>
+    s.x.raw(
+      "/mcp",
+      rpc("tools/call", { name, arguments: { serverId: s.server.id, ...args } }, s.credential),
+    );
+  const filler = "x".repeat(200_000);
+  const small = await call("read_review", { participantId: s.author, reviewId: randomUUID() });
+  assert.notEqual(small.status, 413);
+  const large = await call("read_review", {
+    participantId: s.author,
+    reviewId: randomUUID(),
+    note: filler,
+  });
+  assert.equal(large.status, 413, "a large call that carries no files");
+  const published = await call("publish_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    target: { kind: "channel", name: "General" },
+    title: "Large",
+    site: {
+      entry: "index.html",
+      files: [{ path: "index.html", text: page("Large", `<p>${filler}</p>`) }],
+    },
+  });
+  assert.equal(published.status, 200);
+  assert.equal((await published.json()).result.structuredContent.error, undefined);
+});
+
 /** Every object of this server's review files in the bucket. */
 const objects = async (s) => {
   const listed = await (await s.x.bucket()).list({ prefix: `reviews/${s.server.id}/` });
