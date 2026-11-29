@@ -224,6 +224,7 @@ Remove the 41 flags that have been fully on for more than 90 days.
 ## Out of scope
 
 Experiment flags and kill switches stay, whatever their age.
+The [flag policy](https://example.com/flag-policy) says what counts as a kill switch.
 
 ## Timeline
 
