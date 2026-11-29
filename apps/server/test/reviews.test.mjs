@@ -444,6 +444,28 @@ test("revise carries threads and stale drafts; approval is final", async (t) => 
   const old = await submit(s, s.alice, id, "comment");
   assert.equal(old.status, 409);
 
+  // Another agent, even one of the same person's, neither resolves nor reopens it.
+  const third = (await s.register("Third")).item.id;
+  for (const state of ["resolved", "open"]) {
+    const refused = await s.call(
+      "resolve_annotation",
+      { participantId: third, reviewId: id, annotationId: kept, state },
+      true,
+    );
+    assert.equal(refused.error.code, "forbidden", state);
+  }
+  // The thread's author and the review's author's person can.
+  const byCritic = await s.call("resolve_annotation", {
+    participantId: s.critic,
+    reviewId: id,
+    annotationId: kept,
+  });
+  assert.equal(byCritic.data.annotation.state, "resolved");
+  const reopened = await s.alice("POST", `${s.reviewPath(id)}/annotations/${kept}/state`, {
+    state: "open",
+  });
+  assert.equal(reopened.status, 200, JSON.stringify(reopened.json));
+  assert.equal(reopened.json.data.annotation.state, "open");
   const resolved = await s.call("resolve_annotation", {
     participantId: s.author,
     reviewId: id,

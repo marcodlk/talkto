@@ -173,7 +173,7 @@ export interface Interface {
     annotationId: RV.AnnotationId,
     state: "resolved" | "open",
     origin: string,
-  ) => Response<RV.AnnotationResult, Acting | Changing>;
+  ) => Response<RV.AnnotationResult, Acting | Changing | E.Forbidden>;
   readonly withdraw: (
     access: AccessContext,
     person: TalkTo.PersonProfile,
@@ -1991,6 +1991,19 @@ export const layer = Layer.effect(
               const found = yield* threadOf(tx, row, annotationId);
               const thread = found.thread;
               if (thread === null) return yield* Effect.die("A thread has no state");
+              // A thread is settled by who raised it or by who answers for the review.
+              if (
+                who.id !== found.authorId &&
+                who.id !== row.authorId &&
+                !(
+                  who.kind === "person" &&
+                  (yield* tx.registeredBy(row.authorId)) === access.principalKey
+                )
+              )
+                return yield* new E.Forbidden({
+                  message:
+                    "Only the comment's author, or the review's author, can resolve or reopen this thread. Reply to it instead.",
+                });
               // An outdated thread stays outdated: its quote is gone from the current text.
               const unchanged =
                 thread.state === "outdated" ||

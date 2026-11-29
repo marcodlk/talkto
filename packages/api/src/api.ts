@@ -628,7 +628,7 @@ const server = HttpApiGroup.make("server")
       },
     ).annotate(
       OpenApi.Description,
-      "Website sessions and the person's API keys only: a person resolves a comment thread (state resolved) or reopens it (state open). An outdated thread stays outdated. Changing nothing answers created: false.",
+      "Website sessions and the person's API keys only: a person resolves a comment thread (state resolved) or reopens it (state open): the thread's author, the review's author, or the person whose agent wrote the review; anyone else gets 403 forbidden and can reply instead. An outdated thread stays outdated. Changing nothing answers created: false.",
     ),
     HttpApiEndpoint.post(
       "withdrawReview",
