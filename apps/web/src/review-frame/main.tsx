@@ -7,6 +7,7 @@ import "@plannotator/ui/comment-card.css";
 import "./frame.css";
 import { configureViewer } from "./configure.js";
 import { ReviewFrame } from "./app.js";
+import { backPath } from "./links.js";
 
 /*
   The review page's document view, in its own frame (review-frame.html). The document viewer's
@@ -19,8 +20,7 @@ const query = new URLSearchParams(location.search);
 const serverId = Schema.decodeUnknownOption(M.ServerId)(query.get("server"));
 const reviewId = Schema.decodeUnknownOption(M.ReviewId)(query.get("review"));
 // Where the bar's back arrow goes: a path in TalkTo only, never another site.
-const back = query.get("back");
-const backHref = back !== null && back.startsWith("/") && !back.startsWith("//") ? back : null;
+const backHref = backPath(query.get("back"), location.origin);
 const root = document.getElementById("root");
 if (root !== null)
   createRoot(root).render(

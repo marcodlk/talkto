@@ -219,3 +219,23 @@ test("a decision waits while an older version is shown, and says which version t
     "You are reading version 1. Open version 2 to approve it or request changes.",
   );
 });
+
+test("the back arrow goes only to a page of TalkTo itself", async (t) => {
+  const { backPath } = await load(t, "/src/review-frame/links.ts");
+  const origin = "https://talkto.test";
+  assert.equal(
+    backPath("/app/shared/s/reviews?status=open#top", origin),
+    "/app/shared/s/reviews?status=open#top",
+  );
+  for (const value of [
+    null,
+    "",
+    "//evil.example/x",
+    "/\\evil.example",
+    "/\\/evil.example",
+    "https://evil.example/",
+    "javascript:alert(1)",
+    "app/reviews",
+  ])
+    assert.equal(backPath(value, origin), null, String(value));
+});

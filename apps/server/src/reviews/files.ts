@@ -91,9 +91,12 @@ export const expiryFor = (nowMs: number) =>
 
 const mac = async (secret: string, reviewId: M.ReviewId, version: number, expires: number) => {
   const raw = Encoding.decodeBase64Url(secret);
+  // A key that does not decode signs nothing: no address is made or accepted with a stand-in.
+  if (raw._tag === "Failure" || raw.success.length < 32)
+    throw new Error("The review files key is not a 32-byte base64url key.");
   const key = await crypto.subtle.importKey(
     "raw",
-    raw._tag === "Success" ? new Uint8Array(raw.success) : new Uint8Array(32),
+    new Uint8Array(raw.success),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],

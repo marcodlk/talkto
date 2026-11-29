@@ -313,3 +313,14 @@ test("a files address opens one version until it expires, and a forged one opens
   assert.ok(Files.contentSecurityPolicy.includes("connect-src 'none'"));
   assert.ok(Files.contentSecurityPolicy.includes("default-src 'none'"));
 });
+
+test("a files key that does not decode makes and opens no address", async () => {
+  const reviewId = "5b0f1c1e-7a52-4c3e-9a6f-2f4f3b1d9c10";
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  for (const broken of ["not base64url!", "", "c2hvcnQ"]) {
+    await assert.rejects(Files.token(broken, reviewId, 1, expires), broken);
+    // Signed with an all-zero key, which a broken key once fell back to.
+    const zero = await Files.token("A".repeat(43), reviewId, 1, expires);
+    await assert.rejects(Files.verify(broken, reviewId, zero, Date.now()), broken);
+  }
+});

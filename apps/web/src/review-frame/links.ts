@@ -40,3 +40,19 @@ export const linkTarget = (
   if (!isPage(path)) return { kind: "file", path };
   return { kind: "page", path, hash: target.hash === "" ? undefined : target.hash.slice(1) };
 };
+
+/**
+ * Where the review's back arrow may go: a page of TalkTo itself, as its path, query and fragment,
+ * or null. Judged as a browser reads the address, so `/\evil.example` (read as `//evil.example`)
+ * and other schemes are refused.
+ */
+export const backPath = (value: string | null, origin: string): string | null => {
+  if (value === null || !value.startsWith("/")) return null;
+  let target: URL;
+  try {
+    target = new URL(value, origin);
+  } catch {
+    return null;
+  }
+  return target.origin === origin ? `${target.pathname}${target.search}${target.hash}` : null;
+};
