@@ -8,6 +8,9 @@ import * as ReviewRoute from "./reviews/route.js";
 import { present } from "./present.js";
 import * as Signals from "./signals.js";
 import * as SignalGuard from "./signal-guard.js";
+import * as KnownServer from "./known-server.js";
+import * as Served from "./files/served.js";
+import * as ServedHttp from "./files/served-http.js";
 import { describeFailure } from "./failure-log.js";
 import * as McpAuth from "./mcp-auth.js";
 import * as Browser from "./browser-auth.js";
@@ -416,12 +419,15 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
           body: payload,
         }),
         app,
-        origin,
-        capabilities(env),
-        BoardSettings.fromEnv(env),
-        BoardSettings.memoryFromEnv(env),
-        ReviewSettings.fromEnv(env),
-        InvitesMcp.tools,
+        {
+          origin,
+          capabilities: capabilities(env),
+          board: BoardSettings.fromEnv(env),
+          memory: BoardSettings.memoryFromEnv(env),
+          reviews: ReviewSettings.fromEnv(env),
+          only: InvitesMcp.tools,
+          transferLimit: Configuration.transferLimit(env),
+        },
       ).then(finish),
     );
   }
@@ -615,11 +621,14 @@ const mcpIngress = Effect.fn("Hosted.mcp")(function* (
     Mcp.fetch(
       new Request(request.url, { method: request.method, headers: request.headers, body: payload }),
       app,
-      origin,
-      capabilities(env),
-      BoardSettings.fromEnv(env),
-      BoardSettings.memoryFromEnv(env),
-      ReviewSettings.fromEnv(env),
+      {
+        origin,
+        capabilities: capabilities(env),
+        board: BoardSettings.fromEnv(env),
+        memory: BoardSettings.memoryFromEnv(env),
+        reviews: ReviewSettings.fromEnv(env),
+        transferLimit: Configuration.transferLimit(env),
+      },
     ).then(finish),
   );
 });
@@ -643,12 +652,7 @@ export function makeWorker(
         if (Shell.isShellPath(url.pathname)) return await Shell.serveShell(request, env.ASSETS);
         // HTML reviews' files: a signed address, no sign-in (reviews/route.ts).
         if (ReviewRoute.matches(url.pathname))
-          // An unknown server's address wakes no server object (signal-guard.ts `exists`).
-          return await ReviewRoute.serve(request, env, async (serverId) =>
-            (await Effect.runPromise(SignalGuard.exists(env.PLATFORM, serverId)))
-              ? env.SERVERS.getByName(serverId)
-              : null,
-          );
+          return await ReviewRoute.serve(request, env, KnownServer.hosted(env));
         // Install files (/agents/<id>.md) come from the dialog's recipes; other files under
         // /agents/ are static assets.
         if (url.pathname.startsWith("/agents/")) {
@@ -764,6 +768,9 @@ export function makeWorker(
                 meta,
               );
         }
+        // Served transfer links carry their own capability too: the signed token in the path.
+        if (url.pathname.startsWith(Served.pathPrefix))
+          return await ServedHttp.ingress(request, env, meta, KnownServer.hosted(env));
         // Signal links carry their own capability; they never reach the credential gate below.
         if (Signals.isSignalPath(url.pathname))
           return await Signals.ingress(

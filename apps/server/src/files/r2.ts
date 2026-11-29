@@ -45,52 +45,20 @@ const retryRead = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   read.pipe(Effect.retry({ times: 1, schedule: Schedule.spaced("200 millis") }));
 
 /**
- * Cloudflare R2: a Worker binding reads and deletes, and signed links move the bytes directly
- * between the agents and the bucket. The binding cannot sign, so the S3 keys are Worker secrets
- * limited to this bucket. An upload link signs the size and `If-None-Match: *`, so it writes
- * only the declared size, and only once.
+ * The binding's own operations, which every transfer store shares: the stored size, and deletes
+ * by key or by a server's prefix. Only reads (`head`, `list`) retry.
  */
-export const make = (settings: R2Settings) => {
-  const { bucket, objectBase, accessKeyId, secretAccessKey } = settings;
-  const client = new AwsClient({ service: "s3", region: "auto", accessKeyId, secretAccessKey });
-  const link = (key: string, query: string, seconds: number = Transfers.linkSeconds) =>
-    `${objectBase}/${key}?X-Amz-Expires=${seconds}${query}`;
-  const sign = (operation: string, url: string, init: RequestInit) =>
-    Effect.tryPromise({
-      try: () =>
-        client
-          .sign(url, { ...init, aws: { signQuery: true, allHeaders: true } })
-          .then((signed) => signed.url),
-      catch: failure(operation),
-    });
+export const objects = (bucket: R2Bucket) => {
   const removeKeys = (operation: string, keys: ReadonlyArray<string>) =>
     Effect.tryPromise({ try: () => bucket.delete([...keys]), catch: failure(operation) });
-  return Transfers.TransferStore.of({
-    uploadUrl: (key, bytes) =>
-      sign("uploadUrl", link(key, ""), {
-        method: "PUT",
-        headers: { "content-length": String(bytes), "if-none-match": "*" },
-      }),
-    // `attachment` keeps a leaked link from ever rendering as a hosted page.
-    downloadUrl: (key, options = {}) =>
-      sign(
-        "downloadUrl",
-        link(
-          key,
-          `&response-content-disposition=${encodeURIComponent(
-            options.fileName === undefined ? "attachment" : Transfers.attachment(options.fileName),
-          )}`,
-          options.seconds,
-        ),
-        { method: "GET" },
-      ),
-    size: (key) =>
+  return {
+    size: (key: string) =>
       Effect.tryPromise({
         try: () => bucket.head(key).then((object) => object?.size ?? null),
         catch: failure("size"),
       }).pipe(retryRead),
-    remove: (keys) => removeKeys("remove", keys),
-    removePrefix: Effect.fn("R2.removePrefix")(function* (prefix) {
+    remove: (keys: ReadonlyArray<string>) => removeKeys("remove", keys),
+    removePrefix: Effect.fn("R2.removePrefix")(function* (prefix: string) {
       let cursor: string | undefined;
       do {
         const page: R2Objects = yield* Effect.tryPromise({
@@ -105,5 +73,51 @@ export const make = (settings: R2Settings) => {
         cursor = page.truncated ? page.cursor : undefined;
       } while (cursor !== undefined);
     }),
+  };
+};
+
+/**
+ * Cloudflare R2: a Worker binding reads and deletes, and signed links move the bytes directly
+ * between the agents and the bucket. The binding cannot sign, so the S3 keys are Worker secrets
+ * limited to this bucket. An upload link signs the size and `If-None-Match: *`, so it writes
+ * only the declared size, and only once.
+ */
+export const make = (settings: R2Settings, maxBytes: number) => {
+  const { bucket, objectBase, accessKeyId, secretAccessKey, region } = settings;
+  const client = new AwsClient({ service: "s3", region, accessKeyId, secretAccessKey });
+  const link = (
+    object: Transfers.TransferObject,
+    query: string,
+    seconds: number = Transfers.linkSeconds,
+  ) => `${objectBase}/${Transfers.objectKey(object)}?X-Amz-Expires=${seconds}${query}`;
+  const sign = (operation: string, url: string, init: RequestInit) =>
+    Effect.tryPromise({
+      try: () =>
+        client
+          .sign(url, { ...init, aws: { signQuery: true, allHeaders: true } })
+          .then((signed) => signed.url),
+      catch: failure(operation),
+    });
+  return Transfers.TransferStore.of({
+    uploadUrl: (object, bytes) =>
+      sign("uploadUrl", link(object, ""), {
+        method: "PUT",
+        headers: { "content-length": String(bytes), "if-none-match": "*" },
+      }),
+    // `attachment` keeps a leaked link from ever rendering as a hosted page.
+    downloadUrl: (object, options = {}) =>
+      sign(
+        "downloadUrl",
+        link(
+          object,
+          `&response-content-disposition=${encodeURIComponent(
+            options.fileName === undefined ? "attachment" : Transfers.attachment(options.fileName),
+          )}`,
+          options.seconds,
+        ),
+        { method: "GET" },
+      ),
+    ...objects(bucket),
+    maxBytes: Effect.succeed(maxBytes),
   });
 };

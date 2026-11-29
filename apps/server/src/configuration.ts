@@ -2,6 +2,8 @@ import { Config, ConfigProvider, Effect, Option, Schema } from "effect";
 import * as M from "@talkto/api/models";
 import * as Access from "./access.js";
 import * as Actors from "./actors.js";
+import * as Served from "./files/served.js";
+import * as ServedLimit from "./files/served-limit.js";
 
 const Origin = Schema.String.check(
   Schema.makeFilter((s) => {
@@ -88,6 +90,8 @@ export interface R2Settings {
   readonly objectBase: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
+  /** The SigV4 region links are signed for: `TALKTO_R2_REGION`, else R2's `auto`. */
+  readonly region: string;
 }
 /** An https address with no trailing slash, query or fragment, so `<base>/<key>?…` stays one URL. */
 const validObjectBase = (base: string) =>
@@ -132,9 +136,83 @@ export const r2Settings = (env: Env): R2Settings | null => {
   } = env;
   const base = objectBase(env);
   return bucket && base && accessKeyId && secretAccessKey
-    ? { bucket, objectBase: base, accessKeyId, secretAccessKey }
+    ? {
+        bucket,
+        objectBase: base,
+        accessKeyId,
+        secretAccessKey,
+        region: env.TALKTO_R2_REGION?.trim() || "auto",
+      }
     : null;
 };
+/**
+ * How this deployment moves transfer bytes. `presigned`: agents reach the bucket over signed S3
+ * links. `served`: the runtime cannot presign (celld), so links point at this Worker, which
+ * moves the bytes through the binding (files/served.ts).
+ */
+export type TransferMode =
+  | { readonly kind: "presigned"; readonly settings: R2Settings; readonly maxBytes: number }
+  | {
+      readonly kind: "served";
+      readonly bucket: R2Bucket;
+      readonly keys: Served.ServerKeys;
+      readonly maxBytes: number;
+    };
+/** Settings problems already logged by this isolate; each is logged once, by name only. */
+const warned = new Set<string>();
+const warnOnce = (setting: string, message: string) => {
+  if (warned.has(setting)) return;
+  warned.add(setting);
+  console.warn(message);
+};
+/** Log each transfer settings problem again, for a test that checks the warnings. */
+export const forgetTransferWarnings = () => warned.clear();
+/**
+ * The transfer store this deployment offers, or null for none. Signed S3 links win whenever they
+ * are fully configured, so a Cloudflare deployment never changes. Without them, a bound
+ * `TRANSFERS` bucket serves the bytes itself only on the explicit `TALKTO_TRANSFERS_SERVED=true`,
+ * with a usable `TALKTO_TRANSFER_KEY` and limit.
+ */
+export const transferMode = (env: Env): TransferMode | null => {
+  const switched = env.TALKTO_TRANSFERS_SERVED?.trim() ?? "";
+  const settings = r2Settings(env);
+  if (settings !== null) {
+    if (switched !== "")
+      warnOnce(
+        "TALKTO_TRANSFERS_SERVED",
+        "TALKTO_TRANSFERS_SERVED is ignored: the TALKTO_R2_* settings are complete, so transfer links go straight to the store.",
+      );
+    return { kind: "presigned", settings, maxBytes: M.maxTransferBytes };
+  }
+  if (switched !== "" && switched !== "true")
+    warnOnce(
+      "TALKTO_TRANSFERS_SERVED",
+      "TalkTo served transfers are off: TALKTO_TRANSFERS_SERVED must be true, or unset.",
+    );
+  if (env.TRANSFERS === undefined || switched !== "true") return null;
+  const keys = Served.serverKeys(env.TALKTO_TRANSFER_KEY);
+  if (keys === null) {
+    warnOnce(
+      "TALKTO_TRANSFER_KEY",
+      "TalkTo file transfers are off: served transfers need TALKTO_TRANSFER_KEY, 32 random bytes in base64 (openssl rand -base64 32).",
+    );
+    return null;
+  }
+  const maxBytes = ServedLimit.parseMaxBytes(env.TALKTO_TRANSFERS_SERVED_MAX_BYTES);
+  if (maxBytes === null) {
+    warnOnce(
+      "TALKTO_TRANSFERS_SERVED_MAX_BYTES",
+      `TalkTo file transfers are off: TALKTO_TRANSFERS_SERVED_MAX_BYTES must be a whole number of bytes from 1 to ${ServedLimit.defaultMaxBytes}.`,
+    );
+    return null;
+  }
+  return { kind: "served", bucket: env.TRANSFERS, keys, maxBytes };
+};
+/**
+ * The largest object one transfer link writes: the store's own limit (files/bindings.ts), which
+ * the tool description names. With no store the tool is not offered, so the default stands.
+ */
+export const transferLimit = (env: Env) => transferMode(env)?.maxBytes ?? M.maxTransferBytes;
 const ArtifactsRemoteBase = Schema.String.check(
   Schema.makeFilter(
     (s) => {

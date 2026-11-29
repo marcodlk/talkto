@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const tool = fileURLToPath(new URL("../tools/selfhost-config.mjs", import.meta.url));
 
-const configure = (origin) => {
+const configure = (origin, extra = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "selfhost-config-"));
   const out = join(dir, "wrangler.selfhost.jsonc");
   const result = spawnSync(process.execPath, [tool, "--out", out], {
@@ -20,6 +20,7 @@ const configure = (origin) => {
       TALKTO_AUTH_PROVIDER: "better-auth",
       TALKTO_OWNER_EMAILS: "owner@example.com",
       TALKTO_SERVICE_ORIGIN: origin,
+      ...extra,
     },
   });
   const written = result.status === 0 ? readFileSync(out, "utf8") : null;
@@ -44,5 +45,35 @@ test("plain http on another host, or localhost without a port, is refused", () =
     const { status, stderr } = configure(origin);
     assert.notEqual(status, 0, origin);
     assert.match(stderr, /TALKTO_SERVICE_ORIGIN looks wrong/);
+  }
+});
+
+test("served transfers are written only when asked for, with a limit that fits", () => {
+  const plain = configure("http://localhost:7700");
+  assert.doesNotMatch(plain.written, /TALKTO_TRANSFERS_SERVED/);
+  const served = configure("http://localhost:7700", {
+    TALKTO_TRANSFERS_SERVED: "true",
+    TALKTO_TRANSFERS_SERVED_MAX_BYTES: "500000000",
+  });
+  assert.equal(served.status, 0, served.stderr);
+  assert.match(served.written, /"TALKTO_TRANSFERS_SERVED": "true"/);
+  assert.match(served.written, /"TALKTO_TRANSFERS_SERVED_MAX_BYTES": "500000000"/);
+  // The runtime's own limit and rule: the largest it takes is written, one byte more is not.
+  const largest = configure("http://localhost:7700", {
+    TALKTO_TRANSFERS_SERVED: "true",
+    TALKTO_TRANSFERS_SERVED_MAX_BYTES: String(2 ** 30 - 2 ** 20),
+  });
+  assert.equal(largest.status, 0, largest.stderr);
+  for (const extra of [
+    { TALKTO_TRANSFERS_SERVED: "yes" },
+    {
+      TALKTO_TRANSFERS_SERVED: "true",
+      TALKTO_TRANSFERS_SERVED_MAX_BYTES: String(2 ** 30 - 2 ** 20 + 1),
+    },
+    { TALKTO_TRANSFERS_SERVED: "true", TALKTO_TRANSFERS_SERVED_MAX_BYTES: "0" },
+  ]) {
+    const refused = configure("http://localhost:7700", extra);
+    assert.notEqual(refused.status, 0, JSON.stringify(extra));
+    assert.match(refused.stderr, /TALKTO_TRANSFERS_SERVED/);
   }
 });

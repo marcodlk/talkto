@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { experimental_readRawConfig } from "wrangler";
+import { defaultMaxBytes, parseMaxBytes } from "../src/files/served-limit.ts";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const template = here("../wrangler.selfhost.example.jsonc");
@@ -106,6 +107,15 @@ const signalNamespace = setting(
   "A positive whole number that no other rate limit in this Cloudflare account uses.",
   "1002",
 );
+// Served transfers (src/files/served.ts): for a runtime with no presigned links, such as celld.
+const served = process.env.TALKTO_TRANSFERS_SERVED?.trim();
+if (served && served !== "true")
+  problems.push("TALKTO_TRANSFERS_SERVED looks wrong. Set it to true, or leave it unset.");
+const servedMaxBytes = process.env.TALKTO_TRANSFERS_SERVED_MAX_BYTES?.trim() ?? "";
+if (servedMaxBytes && parseMaxBytes(servedMaxBytes) === null)
+  problems.push(
+    `TALKTO_TRANSFERS_SERVED_MAX_BYTES looks wrong. A whole number of bytes from 1 to ${defaultMaxBytes} (1 GiB less 1 MiB), or leave it unset.`,
+  );
 if (signalNamespace === namespace)
   problems.push("TALKTO_SIGNAL_RATELIMIT_NAMESPACE must differ from TALKTO_RATELIMIT_NAMESPACE.");
 if (problems.length > 0) {
@@ -136,6 +146,8 @@ if (betterAuth) {
   raw.vars.TALKTO_AUTH_PROVIDER = "better-auth";
   raw.vars.TALKTO_OWNER_EMAILS = owners;
 }
+if (served) raw.vars.TALKTO_TRANSFERS_SERVED = "true";
+if (servedMaxBytes) raw.vars.TALKTO_TRANSFERS_SERVED_MAX_BYTES = servedMaxBytes;
 // Every value above matched a pattern without quotes or backslashes, so it fills JSON text safely.
 // The owner addresses are set as values, not substituted into the text.
 const config = JSON.parse(
@@ -163,6 +175,12 @@ console.log(`  ${config.workers_dev ? "workers.dev address" : `Custom Domain ${h
 console.log(
   `  Sign-in: ${access ? `Cloudflare Access (${accessTeam})` : betterAuth ? "Better Auth" : "WorkOS"}`,
 );
+if (served)
+  console.log(
+    "  Served transfers sign their links with the TALKTO_TRANSFER_KEY secret; set it from apps/server:\n" +
+      "    openssl rand -base64 32 | npx wrangler secret put TALKTO_TRANSFER_KEY --config wrangler.selfhost.jsonc\n" +
+      "  On celld, export TALKTO_TRANSFER_KEY before pnpm celld deploy instead.",
+  );
 if (betterAuth)
   console.log(
     "  After deploying, set Better Auth's secret from apps/server (docs/self-host.md, step 8), and\n" +

@@ -9,6 +9,17 @@ export const linkSeconds = 60 * 60;
 /** How long a person's dashboard download link stays usable; the browser starts it at once. */
 export const personLinkSeconds = 5 * 60;
 
+/**
+ * A size as the tool description and refusals state it, rounded down so it never promises more
+ * than the store takes: `4.99 GiB`, `1023 MiB`.
+ */
+export const describeBytes = (bytes: number) =>
+  bytes >= 2 ** 30
+    ? `${Math.floor((bytes / 2 ** 30) * 100) / 100} GiB`
+    : bytes >= 2 ** 20
+      ? `${Math.floor(bytes / 2 ** 20)} MiB`
+      : `${bytes} bytes`;
+
 /** How one download link is signed; agents' links keep the defaults. */
 export interface DownloadOptions {
   /** Link lifetime; `linkSeconds` when absent. */
@@ -32,12 +43,30 @@ export const attachment = (fileName: string) =>
     (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
   )}`;
 
+/** A transfer's two objects: the file or packed folder, and a folder's plain-text file list. */
+export const ObjectPart = Schema.Literals(["payload", "manifest"]);
+export type ObjectPart = typeof ObjectPart.Type;
+/** One stored object, named by what owns it; a link opens exactly one. */
+export interface TransferObject {
+  readonly serverId: M.ServerId;
+  readonly transferId: M.TransferId;
+  readonly part: ObjectPart;
+}
 /** The object holding the file or the packed folder. */
-export const payloadKey = (serverId: M.ServerId, id: M.TransferId) =>
-  `${serverPrefix(serverId)}${id}/payload`;
+export const payload = (serverId: M.ServerId, transferId: M.TransferId): TransferObject => ({
+  serverId,
+  transferId,
+  part: "payload",
+});
 /** The object holding a folder's plain-text file list. */
-export const manifestKey = (serverId: M.ServerId, id: M.TransferId) =>
-  `${serverPrefix(serverId)}${id}/manifest`;
+export const manifest = (serverId: M.ServerId, transferId: M.TransferId): TransferObject => ({
+  serverId,
+  transferId,
+  part: "manifest",
+});
+/** The bucket key of one object. */
+export const objectKey = (object: TransferObject) =>
+  `${serverPrefix(object.serverId)}${object.transferId}/${object.part}`;
 /** Every object a server owns, so deleting the server can remove them all. */
 export const serverPrefix = (serverId: M.ServerId) => `r30/${serverId}/`;
 
@@ -83,21 +112,30 @@ export interface TransferEntry extends Schema.Schema.Type<typeof TransferEntry> 
 export const TransferPosition = Schema.Struct({ expiresAt: M.Timestamp, id: M.TransferId });
 export interface TransferPosition extends Schema.Schema.Type<typeof TransferPosition> {}
 
-/** Application-owned port for transfer objects. Nothing here carries file bytes through TalkTo. */
+/**
+ * Application-owned port for transfer objects. The application only signs links and checks
+ * sizes; the bytes go over the links, straight to the bucket (r2.ts) or, where the runtime
+ * cannot presign, through this Worker's own route (served-http.ts), never through a tool call.
+ */
 export class TransferStore extends Context.Service<
   TransferStore,
   {
-    /** A link that writes exactly `bytes` to `key`, once. */
-    readonly uploadUrl: (key: string, bytes: number) => Effect.Effect<string, Model.Failure>;
-    /** A link that reads `key` as an attachment. */
+    /** A link that writes exactly `bytes` to `object`, once. */
+    readonly uploadUrl: (
+      object: TransferObject,
+      bytes: number,
+    ) => Effect.Effect<string, Model.Failure>;
+    /** A link that reads `object` as an attachment. */
     readonly downloadUrl: (
-      key: string,
+      object: TransferObject,
       options?: DownloadOptions,
     ) => Effect.Effect<string, Model.Failure>;
     /** The stored size of `key`, or null when nothing was uploaded. */
     readonly size: (key: string) => Effect.Effect<number | null, Model.Failure>;
     readonly remove: (keys: ReadonlyArray<string>) => Effect.Effect<void, Model.Failure>;
     readonly removePrefix: (prefix: string) => Effect.Effect<void, Model.Failure>;
+    /** The largest object one link may write; `prepare_transfer` refuses anything larger. */
+    readonly maxBytes: Effect.Effect<number, Model.Failure>;
   }
 >()("@talkto/files/TransferStore") {}
 const absent = () =>
@@ -113,4 +151,5 @@ export const unavailable = TransferStore.of({
   size: absent,
   remove: absent,
   removePrefix: absent,
+  maxBytes: absent(),
 });

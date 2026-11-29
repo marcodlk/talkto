@@ -9,7 +9,7 @@ export type Capability = A.Capability;
 export const capabilities = (env: Env): ReadonlySet<Capability> => {
   const found = new Set<Capability>();
   if (env.ARTIFACTS !== undefined || Configuration.localRemote(env) !== null) found.add("files");
-  if (Configuration.r2Settings(env) !== null) found.add("transfers");
+  if (Configuration.transferMode(env) !== null) found.add("transfers");
   const wakes = WakeSettings.fromEnv(env);
   if (wakes.events) found.add("wakes");
   if (wakes.tokens) found.add("wake_tokens");

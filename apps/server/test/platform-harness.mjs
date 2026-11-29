@@ -107,13 +107,24 @@ export async function start(t, options = {}) {
   // Real binding and real signing with throwaway keys; only the bucket's bytes are local.
   const transferStore = {};
   const transferBucket = {};
-  if (options.transfers) {
+  if (options.transfers === "bucket") {
+    // The binding alone, as a celld deployment has it before transfers are switched on.
+    transferBucket.r2Buckets = { TRANSFERS: "talkto-test-transfers" };
+  } else if (options.transfers === "served") {
+    // No S3 keys: links point at the Worker, which moves the bytes through the binding.
+    transferStore.TALKTO_TRANSFERS_SERVED = "true";
+    transferStore.TALKTO_TRANSFER_KEY = randomBytes(32).toString("base64");
+    if (options.servedMaxBytes !== undefined)
+      transferStore.TALKTO_TRANSFERS_SERVED_MAX_BYTES = String(options.servedMaxBytes);
+    transferBucket.r2Buckets = { TRANSFERS: "talkto-test-transfers" };
+  } else if (options.transfers) {
     transferStore.TALKTO_R2_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
     transferStore.TALKTO_R2_BUCKET = "talkto-test-transfers";
     transferStore.TALKTO_R2_ACCESS_KEY_ID = "test-access-key";
     transferStore.TALKTO_R2_SECRET_ACCESS_KEY = "test-secret-key";
     if (options.transferObjectBase)
       transferStore.TALKTO_R2_OBJECT_BASE = options.transferObjectBase;
+    if (options.transferRegion) transferStore.TALKTO_R2_REGION = options.transferRegion;
     transferBucket.r2Buckets = { TRANSFERS: "talkto-test-transfers" };
   }
   // HTML reviews keep their files in the same bucket, through the binding alone.

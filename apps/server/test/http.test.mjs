@@ -1,6 +1,6 @@
 import { rpc, packet } from "./mcp-wire.mjs";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
 const origin = "http://127.0.0.1:8787";
-async function start(t, overrides = {}, hosted = false) {
+async function start(t, overrides = {}, hosted = false, runtime = {}) {
   const directory = await mkdtemp(join(tmpdir(), "talkto-http-"));
   const bindings = {
     TALKTO_SERVER_ID: randomUUID(),
@@ -38,6 +38,7 @@ async function start(t, overrides = {}, hosted = false) {
     },
     resourcePersistencePath: directory,
     bindings,
+    ...runtime,
   });
   let mf = new Miniflare(options);
   t.after(async () => {
@@ -1869,4 +1870,53 @@ test("get_updates waits for a matching message, ends at its deadline, and never 
     assert.ok(ended.millis < 5000, `${ended.millis}`);
   }
   assert.equal(await settled(0), 0);
+});
+
+test("TalkTo Local serves transfer links for its own server only", async (t) => {
+  const served = {
+    TALKTO_TRANSFERS_SERVED: "true",
+    TALKTO_TRANSFER_KEY: randomBytes(32).toString("base64url"),
+  };
+  const app = await start(t, served, false, {
+    r2Buckets: { TRANSFERS: "local-transfers" },
+  });
+  const sender = await app.register("sender");
+  const general = (await app.server()).generalConversationId;
+  const bytes = randomBytes(4096);
+  const prepared = (
+    await app.call("POST", `${app.root}/files/transfers`, {
+      participantId: sender.id,
+      requestKey: randomUUID(),
+      name: "notes.bin",
+      kind: "file",
+      bytes: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    })
+  ).data;
+  const upload = new URL(prepared.uploadUrl);
+  assert.equal(upload.origin, origin);
+  const put = (path) =>
+    app.raw(path, {
+      method: "PUT",
+      body: bytes,
+      headers: { "content-length": String(bytes.byteLength) },
+    });
+  // Another server ID never reaches a server object: the link's MAC covers the server.
+  const elsewhere = upload.pathname.replace(app.bindings.TALKTO_SERVER_ID, randomUUID());
+  assert.equal((await put(elsewhere)).status, 403);
+  assert.equal((await put(upload.pathname)).status, 200);
+  await app.call("POST", `${app.root}/files/transfers/${prepared.transferId}/complete`, {
+    participantId: sender.id,
+    requestKey: randomUUID(),
+    target: { kind: "conversation", conversationId: general },
+    body: "Notes.",
+  });
+  const fetched = (
+    await app.call("POST", `${app.root}/files/transfers/${prepared.transferId}/fetch`, {
+      participantId: sender.id,
+    })
+  ).data;
+  const file = await app.raw(new URL(fetched.url).pathname);
+  assert.equal(file.status, 200);
+  assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array(bytes));
 });

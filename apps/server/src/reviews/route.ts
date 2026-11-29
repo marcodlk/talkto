@@ -1,8 +1,9 @@
 import { Schema } from "effect";
 import * as M from "@talkto/api/models";
 import * as RV from "@talkto/api/reviews";
+import type * as KnownServer from "../known-server.js";
 import * as Files from "./files.js";
-import type { FileRequest, Served } from "./service.js";
+import type { FileRequest } from "./service.js";
 import * as ReviewSettings from "./settings.js";
 
 /*
@@ -17,13 +18,6 @@ import * as ReviewSettings from "./settings.js";
   - GET a page below `<token>~<id>`: that document, whatever the query, or a page asking the
     viewer for a new one. Any other file below it is the version's file.
 */
-
-/** The server object's side of the route. */
-export interface Holder {
-  readonly reviewFile: (request: FileRequest) => Promise<Served>;
-  readonly keepReviewFrame: (request: FileRequest, document: string) => Promise<string | null>;
-  readonly reviewFrame: (request: FileRequest, id: string) => Promise<string | null>;
-}
 
 export const matches = (pathname: string) => pathname.startsWith(Files.routePrefix);
 
@@ -85,8 +79,8 @@ const readDocument = async (request: Request) => {
 export const serve = async (
   request: Request,
   env: Env,
-  /** The server object, or null for a server this deployment does not have: nothing is woken. */
-  holder: (serverId: M.ServerId) => Holder | null | Promise<Holder | null>,
+  /** Asked before any server object is woken, so another server's address wakes nothing. */
+  known: KnownServer.Known,
 ): Promise<Response> => {
   const url = new URL(request.url);
   const head = request.method === "HEAD";
@@ -127,8 +121,11 @@ export const serve = async (
   )
     return refusal(404, "Not found.", head);
   const target: FileRequest = { reviewId: reviewId.value, token, path: filePath.value };
-  const server = await holder(serverId.value);
-  if (server === null) return refusal(404, "Not found.", head);
+  // An unavailable directory is a 503: the address may be good.
+  const ours = await known(serverId.value).catch(() => null);
+  if (ours === null) return refusal(503, "Unavailable for a moment. Try again.", head);
+  if (!ours) return refusal(404, "Not found.", head);
+  const server = env.SERVERS.getByName(serverId.value);
   if (request.method === "POST") {
     if (frame !== undefined) return refusal(405, "Method not allowed.", false);
     // The address is checked before the body is read: a forged one costs no upload.

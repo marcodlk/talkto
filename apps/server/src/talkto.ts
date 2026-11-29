@@ -375,6 +375,7 @@ export interface Interface {
     | E.IdempotencyConflict
     | E.StoragePoolFull
     | E.TransferExpired
+    | E.InvalidInput
   >;
   /** Check the upload arrived at its declared size, then post the offer as a metered message. */
   readonly completeTransfer: (
@@ -1038,10 +1039,15 @@ export const verifyUpload = Effect.fn("TalkTo.verifyUpload")(function* (
   record: Transfers.TransferRecord,
 ) {
   const expected = [
-    { key: Transfers.payloadKey(serverId, record.id), bytes: record.bytes },
+    { key: Transfers.objectKey(Transfers.payload(serverId, record.id)), bytes: record.bytes },
     ...(record.manifestBytes === null
       ? []
-      : [{ key: Transfers.manifestKey(serverId, record.id), bytes: record.manifestBytes }]),
+      : [
+          {
+            key: Transfers.objectKey(Transfers.manifest(serverId, record.id)),
+            bytes: record.manifestBytes,
+          },
+        ]),
   ];
   for (const object of expected) {
     const size = yield* transfers.size(object.key).pipe(Effect.mapError(filesFailure));
@@ -2172,6 +2178,7 @@ export const layer = Layer.effect(
         return empty<Agent.PackCommand>({ command: TransferProcedure.packCommand() });
       }),
       prepareTransfer: Effect.fn("TalkTo.prepareTransfer")(function* (access, input) {
+        const store = yield* Effect.result(transfers.maxBytes);
         const newId = M.TransferId.make(yield* ids.uuid());
         const at = yield* now;
         const uploadExpiresAt = secondsAfter(at, Transfers.linkSeconds);
@@ -2180,6 +2187,18 @@ export const layer = Layer.effect(
         const record = yield* run(access, "prepareTransfer", (tx) =>
           Effect.gen(function* () {
             yield* Actors.requireOwnAgent(tx, access, input.participantId);
+            // Checked only once access is: a caller without it learns nothing about the store.
+            if (Result.isFailure(store)) return yield* filesFailure(store.failure);
+            const maxBytes = store.success;
+            const limit = `This deployment takes at most ${maxBytes} bytes (${Transfers.describeBytes(maxBytes)}) per object`;
+            if (input.bytes > maxBytes)
+              return yield* new E.InvalidInput({
+                message: `${limit}; this file or packed folder is ${input.bytes} bytes. Send something smaller, or split it into several transfers.`,
+              });
+            if (input.kind === "folder" && input.manifestBytes > maxBytes)
+              return yield* new E.InvalidInput({
+                message: `${limit}; this folder's file list is ${input.manifestBytes} bytes. Split the folder into several transfers.`,
+              });
             const prior = yield* tx.transferCreation(access.grantId, input.requestKey);
             if (prior !== null) {
               if (
@@ -2241,13 +2260,13 @@ export const layer = Layer.effect(
           yield* run(access, "prepareTransfer.pooled", (tx) => tx.confirmTransferPool(record.id));
         }
         const uploadUrl = yield* transfers
-          .uploadUrl(Transfers.payloadKey(access.serverId, record.id), record.bytes)
+          .uploadUrl(Transfers.payload(access.serverId, record.id), record.bytes)
           .pipe(Effect.mapError(filesFailure));
         const manifestUploadUrl =
           record.manifestBytes === null
             ? null
             : yield* transfers
-                .uploadUrl(Transfers.manifestKey(access.serverId, record.id), record.manifestBytes)
+                .uploadUrl(Transfers.manifest(access.serverId, record.id), record.manifestBytes)
                 .pipe(Effect.mapError(filesFailure));
         return empty<Agent.TransferUpload>({
           transferId: record.id,
@@ -2328,7 +2347,7 @@ export const layer = Layer.effect(
         );
         if (at > record.expiresAt) return yield* transferExpired();
         const url = yield* transfers
-          .downloadUrl(Transfers.payloadKey(access.serverId, record.id))
+          .downloadUrl(Transfers.payload(access.serverId, record.id))
           .pipe(Effect.mapError(filesFailure));
         // Recorded after signing, so a failed signature leaves no false receipt.
         yield* run(access, "fetchTransfer.record", (tx) =>
@@ -2354,7 +2373,7 @@ export const layer = Layer.effect(
         const fileListUrl =
           record.kind === "folder" && !expired
             ? yield* transfers
-                .downloadUrl(Transfers.manifestKey(access.serverId, record.id))
+                .downloadUrl(Transfers.manifest(access.serverId, record.id))
                 .pipe(Effect.mapError(filesFailure))
             : null;
         return empty<Agent.TransferStatus>({
@@ -2419,7 +2438,7 @@ export const layer = Layer.effect(
         if (at > record.expiresAt) return yield* transferExpired();
         const fileName = Transfers.downloadName(record);
         const url = yield* transfers
-          .downloadUrl(Transfers.payloadKey(access.serverId, record.id), {
+          .downloadUrl(Transfers.payload(access.serverId, record.id), {
             fileName,
             seconds: Transfers.personLinkSeconds,
           })

@@ -101,6 +101,33 @@ test("without a configured bucket the transfer tools are absent", async (t) => {
   assert.ok(!names.includes("fetch_transfer"));
 });
 
+test("with transfers off, preparing one says so after the caller's access is checked", async (t) => {
+  const x = await start(t, { transfers: false });
+  const account = await x.account();
+  const credential = await x.mcpToken(account.organizationId);
+  const server = await x.server(account.id);
+  const agent = await x.mcp(credential, "register_participant", {
+    serverId: server.id,
+    name: "sender",
+    agentType: "claude-code",
+    requestKey: randomUUID(),
+  });
+  const input = (participantId) => ({
+    participantId,
+    requestKey: randomUUID(),
+    name: "report.pdf",
+    kind: "file",
+    bytes: 16,
+    sha256: sha,
+  });
+  const path = `/v1/servers/${server.id}/files/transfers`;
+  const off = await x.call("user_alice", "POST", path, input(agent.data.item.id), 503);
+  assert.equal(off.error.code, "files_unavailable");
+  // Someone else's participant ID learns nothing about the store, not even its limit.
+  const stranger = await x.call("user_alice", "POST", path, input(randomUUID()), 404);
+  assert.equal(stranger.error.code, "participant_not_found");
+});
+
 test("a configured bucket offers the tools and reports the capability", async (t) => {
   const s = await setup(t);
   const names = await toolNames(s.x, s.credential);
@@ -146,6 +173,16 @@ test("another S3-compatible store signs links at its own address", async (t) => 
     `/fleet/r2/talkto-test-transfers/r30/${s.server.id}/${data.transferId}/payload`,
   );
   assert.ok(url.searchParams.get("X-Amz-Signature"));
+});
+
+test("links are signed for R2's auto region unless another is configured", async (t) => {
+  const scope = async (options) => {
+    const s = await setup(t, options);
+    const { data } = await s.prepare();
+    return new URL(data.uploadUrl).searchParams.get("X-Amz-Credential").split("/").slice(2, 4);
+  };
+  assert.deepEqual(await scope({}), ["auto", "s3"]);
+  assert.deepEqual(await scope({ transferRegion: "eu-central-1" }), ["eu-central-1", "s3"]);
 });
 
 test("a malformed store address turns transfers off and is logged once, by name only", async (t) => {

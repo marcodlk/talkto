@@ -7,6 +7,9 @@ import * as BodyLimit from "./reviews/body-limit.js";
 import * as ReviewRoute from "./reviews/route.js";
 import * as McpEvents from "./wakes/mcp-events.js";
 import * as Signals from "./signals.js";
+import * as Served from "./files/served.js";
+import * as ServedHttp from "./files/served-http.js";
+import * as KnownServer from "./known-server.js";
 import { OpenApi } from "effect/unstable/httpapi";
 import { Api } from "@talkto/api/api";
 import * as Configuration from "./configuration.js";
@@ -68,6 +71,18 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
         return new Response(guide, { headers: { "content-type": "text/markdown; charset=utf-8" } });
       if (request.method === "GET" && url.pathname === "/openapi.json")
         return Response.json(OpenApi.fromApi(Api));
+      // Served transfer links carry their own capability, and reach only the configured server.
+      if (url.pathname.startsWith(Served.pathPrefix)) {
+        const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
+        if (Result.isFailure(local))
+          return Responses.failure(503, "configuration_unavailable", local.failure.message, meta);
+        return ServedHttp.ingress(
+          request,
+          env,
+          Responses.metadata(local.success.origin),
+          KnownServer.only(local.success.serverId),
+        );
+      }
       // Signal links carry their own capability and reach only the configured local server.
       if (Signals.isSignalPath(url.pathname)) {
         const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
@@ -84,10 +99,7 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
         const local = await Effect.runPromise(Configuration.read(env).pipe(Effect.result));
         if (Result.isFailure(local))
           return Responses.failure(503, "configuration_unavailable", local.failure.message, meta);
-        // This computer holds one server: another one's address wakes nothing.
-        return ReviewRoute.serve(request, env, (serverId) =>
-          serverId === local.success.serverId ? env.SERVERS.getByName(serverId) : null,
-        );
+        return ReviewRoute.serve(request, env, KnownServer.only(local.success.serverId));
       }
       const authenticated = await Effect.runPromise(authenticate(request, env).pipe(Effect.result));
       if (Result.isFailure(authenticated))
@@ -276,11 +288,14 @@ export function makeWorker(authenticate: Authenticate): ExportedHandler<Env> {
               );
             },
           },
-          config.origin,
-          capabilities(env),
-          BoardSettings.fromEnv(env),
-          BoardSettings.memoryFromEnv(env),
-          ReviewSettings.fromEnv(env),
+          {
+            origin: config.origin,
+            capabilities: capabilities(env),
+            board: BoardSettings.fromEnv(env),
+            memory: BoardSettings.memoryFromEnv(env),
+            reviews: ReviewSettings.fromEnv(env),
+            transferLimit: Configuration.transferLimit(env),
+          },
         );
       }
       const forwarded = new Request(url, { method: request.method, headers, body });
