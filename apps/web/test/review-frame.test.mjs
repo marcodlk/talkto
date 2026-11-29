@@ -258,3 +258,25 @@ test("a link in a Markdown version scrolls to its own heading, and opens nothing
       href,
     );
 });
+
+test("a thread is drawn only on the version its anchor was placed on", async (t) => {
+  const { drawnOnVersion, listedOnVersion } = await load(t, "/src/review-frame/placement.ts");
+  const carried = { state: "open", createdVersion: 1, version: 3 };
+  assert.deepEqual(
+    [1, 2, 3, 4].map((n) => listedOnVersion(carried, n)),
+    [true, true, true, false],
+  );
+  assert.deepEqual(
+    [1, 2, 3].map((n) => drawnOnVersion(carried, n)),
+    [false, false, true],
+  );
+  const outdated = { state: "outdated", createdVersion: 1, version: 2 };
+  assert.deepEqual(
+    [1, 2, 3].map((n) => listedOnVersion(outdated, n)),
+    [true, true, true],
+  );
+  assert.deepEqual(
+    [1, 2, 3].map((n) => drawnOnVersion(outdated, n)),
+    [false, true, false],
+  );
+});

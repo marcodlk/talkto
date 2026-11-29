@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type * as M from "@talkto/api/models";
 import * as RV from "@talkto/api/reviews";
 import * as E from "@talkto/api/errors";
+import * as Dom from "./dom.js";
 import * as Files from "./files.js";
 import type * as Model from "./model.js";
 import * as Site from "./site.js";
@@ -17,8 +18,26 @@ import * as Site from "./site.js";
   version already holds it.
 */
 
-/** The text of a version's pages, by path. */
-export type Texts = ReadonlyMap<string, string>;
+/** A page of a version as comments anchor to it: its text, and its elements, read when asked. */
+export interface Page {
+  readonly text: string;
+  readonly dom: () => Dom.Element;
+}
+/** Some pages of a version, by path. */
+export type Texts = ReadonlyMap<string, Page>;
+/** A page as the server object remembers it, by object key: an object never changes. */
+export interface Source {
+  readonly text: string;
+  readonly html: string;
+}
+const pageOf = (source: Source): Page => {
+  let dom: Dom.Element | undefined;
+  return { text: source.text, dom: () => (dom ??= Dom.parse(source.html)) };
+};
+const sourceOf = (bytes: Uint8Array): Source => {
+  const html = new TextDecoder().decode(bytes);
+  return { text: Site.pageText(html), html };
+};
 /** A version's content, its files stored: what the transaction that records it needs. */
 export interface Stored {
   readonly content: Model.Content;
@@ -41,8 +60,8 @@ const noFiles = () =>
 
 export interface Deps {
   readonly files: Files.ReviewFiles["Service"];
-  /** Page texts already read, by object key: an object never changes. */
-  readonly texts: Map<string, string>;
+  /** Pages already read, by object key. */
+  readonly texts: Map<string, Source>;
   /** Objects being uploaded by requests still running, with how many. */
   readonly staged: Map<string, number>;
   /** The SHA-256 of every file a stored version holds. */
@@ -65,19 +84,19 @@ export const make = ({ files, texts: textCache, staged, referenced }: Deps) => {
     content: Model.Content,
     pages: Iterable<string>,
   ) {
-    const texts = new Map<string, string>();
+    const texts = new Map<string, Page>();
     if (content.kind !== "site") return texts;
     for (const path of new Set(pages)) {
       const file = Site.fileAt(content.manifest, path);
       if (file === null || !RV.isPage(path)) continue;
       const key = Files.objectKey(serverId, file.sha256);
-      let text = textCache.get(key);
-      if (text === undefined) {
-        text = Site.pageText(new TextDecoder().decode(yield* readObject(key)));
+      let source = textCache.get(key);
+      if (source === undefined) {
+        source = sourceOf(yield* readObject(key));
         if (textCache.size > 256) textCache.clear();
-        textCache.set(key, text);
+        textCache.set(key, source);
       }
-      texts.set(path, text);
+      texts.set(path, pageOf(source));
     }
     return texts;
   });
@@ -131,7 +150,7 @@ export const make = ({ files, texts: textCache, staged, referenced }: Deps) => {
       return {
         content: { kind: "markdown", markdown: input.markdown },
         bytes: new TextEncoder().encode(input.markdown).length,
-        texts: new Map<string, string>(),
+        texts: new Map<string, Page>(),
         keys: [],
       } satisfies Stored;
     const site = input.site;
@@ -154,12 +173,12 @@ export const make = ({ files, texts: textCache, staged, referenced }: Deps) => {
       },
       { concurrency: 4, discard: true },
     ).pipe(Effect.onError(() => release(serverId, keys, true)));
-    const texts = new Map<string, string>();
+    const texts = new Map<string, Page>();
     for (const item of prepared.files)
       if (RV.isPage(item.file.path)) {
-        const text = Site.pageText(new TextDecoder().decode(item.bytes));
-        texts.set(item.file.path, text);
-        textCache.set(Files.objectKey(serverId, item.file.sha256), text);
+        const source = sourceOf(item.bytes);
+        texts.set(item.file.path, pageOf(source));
+        textCache.set(Files.objectKey(serverId, item.file.sha256), source);
       }
     return {
       content: { kind: "site", manifest: prepared.manifest },

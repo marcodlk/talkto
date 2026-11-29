@@ -23,6 +23,7 @@ import { SubmitSurface } from "./submit.js";
 import { Popover, spotOf, useSurfaces, type Spot, type SurfaceSpec } from "./surface.js";
 import { commentOf, headingOf, isPicture, regionOf, type Pending } from "./targets.js";
 import { GuardLinks, MarkdownDocument } from "./markdown.js";
+import { drawnOnVersion, listedOnVersion } from "./placement.js";
 import { Lightbox } from "./region.js";
 import type { Picked } from "./site.js";
 
@@ -81,15 +82,6 @@ const stored = {
 };
 const treeKey = "talkto-review-files";
 const pinKey = "talkto-review-pane-pinned";
-
-/**
- * Whether a thread belongs on version `n`: every version it was carried through and, once
- * outdated, every later one too, so a reader of a newer version sees what no longer applies.
- */
-const onVersion = (thread: RV.Annotation, n: number) =>
-  thread.state === "outdated"
-    ? thread.createdVersion <= n
-    : thread.createdVersion <= n && n <= thread.version;
 
 /** What the one open surface shows. */
 type View =
@@ -223,7 +215,8 @@ export function ReviewFrame({
   const shownPage =
     site === undefined ? null : page !== null && pages.includes(page) ? page : site.entry;
   const here = useMemo(
-    () => (data === undefined ? [] : data.annotations.filter((thread) => onVersion(thread, shown))),
+    () =>
+      data === undefined ? [] : data.annotations.filter((thread) => listedOnVersion(thread, shown)),
     [data, shown],
   );
   const drafts = useMemo(() => data?.drafts ?? [], [data]);
@@ -338,16 +331,11 @@ export function ReviewFrame({
     resolved: here.filter((t) => t.state === "resolved" && listedOn(t)).length,
     outdated: here.filter((t) => t.state === "outdated" && listedOn(t)).length,
   };
-  // The threads drawn on the page: open ones, resolved ones while that tab is open, and outdated
-  // ones only on the version that still has them. Drafts written on the version shown.
+  // The threads drawn on the page, only on the version their anchor was placed on: open ones,
+  // resolved ones while that tab is open, and outdated ones. Drafts written on the version shown.
   const drawn = here.filter(
     (t) =>
-      onFile(t) &&
-      (t.state === "open"
-        ? true
-        : t.state === "resolved"
-          ? filter === "resolved"
-          : t.version === shown),
+      onFile(t) && drawnOnVersion(t, shown) && (t.state !== "resolved" || filter === "resolved"),
   );
   const drawnDrafts = commentDrafts.filter((item) => item.version === shown && onFile(item));
   // The page numbers its comments in this order; the rail and the cards use the same numbers.

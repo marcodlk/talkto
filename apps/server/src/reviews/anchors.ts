@@ -1,4 +1,5 @@
 import type * as RV from "@talkto/api/reviews";
+import * as Dom from "./dom.js";
 import type * as Model from "./model.js";
 
 /**
@@ -237,27 +238,45 @@ export const reanchor = (anchor: RV.TextAnchor, body: string): Reanchored<RV.Tex
     : { kind: "carried", anchor: anchorAt(body, chosen.start, chosen.end) };
 };
 
-/** What a new version shows on the page a comment is on: its text and its files' SHA-256 by path. */
+/** What a new version shows on the page a comment is on. */
 export interface PageFacts {
   readonly path: string;
-  /** The page's text, or undefined when the version has no such page. */
-  readonly text: string | undefined;
+  /** The page's text and HTML, or undefined when the version has no such page. */
+  readonly page: { readonly text: string; readonly dom: () => Dom.Element } | undefined;
+  /** Its files' SHA-256 by path. */
   readonly files: ReadonlyMap<string, string>;
+  /** Whether the page's bytes are those of the version the comment is on. */
+  readonly unchanged: boolean;
 }
 /**
- * Carry a comment on an element or a picture's region to a new version's same page. An element
- * that shows text carries while the page still shows that text. A region, and an element without
- * text, carries while the file it shows (its picture, or else the page itself) is unchanged, byte
- * for byte: a box drawn on one picture means nothing on another. Anything else is outdated.
+ * Carry a comment on an element or a picture's region to a new version's same page. On a page
+ * whose bytes did not change it carries as it is. Otherwise its selector must pick exactly one
+ * element of its tag in the new page: one that still shows its text, or, for a picture and a box
+ * drawn on one, that still shows the same picture, byte for byte. Anything else is outdated.
  */
 export const reanchorElement = (
   anchor: Model.ElementAnchor | Model.RegionAnchor,
-  page: PageFacts,
+  facts: PageFacts,
 ): Reanchored => {
-  if (page.text === undefined) return { kind: "outdated" };
+  if (facts.page === undefined) return { kind: "outdated" };
+  if (facts.unchanged) return carried(anchor);
+  const [found, ...more] = Dom.select(facts.page.dom(), anchor.element.selector);
+  if (found === undefined || more.length > 0) return { kind: "outdated" };
+  if (anchor.element.tag !== "element" && found.tag !== anchor.element.tag)
+    return { kind: "outdated" };
+  const src = anchor.element.src;
+  if (src !== undefined) {
+    const shown = found.attrs.get("src");
+    return shown !== undefined &&
+      Dom.fileOfSrc(facts.path, shown) === src &&
+      facts.files.get(src) === anchor.sha256
+      ? carried(anchor)
+      : { kind: "outdated" };
+  }
   const text = anchor.kind === "element" ? anchor.element.text : undefined;
-  if (text !== undefined) return page.text.includes(text) ? carried(anchor) : { kind: "outdated" };
-  return page.files.get(anchor.element.src ?? page.path) === anchor.sha256
+  // The viewer cuts a long text with an ellipsis (targets.ts).
+  const wanted = text?.replace(/…$/u, "");
+  return wanted !== undefined && wanted !== "" && Dom.textOf(found).includes(wanted)
     ? carried(anchor)
     : { kind: "outdated" };
 };

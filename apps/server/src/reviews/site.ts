@@ -73,7 +73,7 @@ const entities = new Map([
   ["rarr", "→"],
   ["larr", "←"],
 ]);
-const decodeEntities = (text: string) =>
+export const decodeEntities = (text: string) =>
   text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/giu, (whole, name: string) => {
     if (name.startsWith("#")) {
       const code =

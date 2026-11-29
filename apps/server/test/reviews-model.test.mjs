@@ -189,45 +189,95 @@ test("a repeated quote is carried only where its context clearly agrees", () => 
   assert.deepEqual(Anchors.reanchor(anchor, `${once}${quote}${filler}`), { kind: "outdated" });
 });
 
-test("an element carries while its page shows its text; a picture or region while its bytes stay", () => {
+const Dom = await load("../src/reviews/dom.ts");
+
+test("an element carries where its selector still picks it, showing its text or its picture", () => {
   const a = "a".repeat(64);
   const b = "b".repeat(64);
-  const facts = (text, files) => ({ path: "index.html", text, files: new Map(files) });
+  const facts = (html, files = [], unchanged = false) => ({
+    path: "docs/index.html",
+    page:
+      html === undefined ? undefined : { text: Site.pageText(html), dom: () => Dom.parse(html) },
+    files: new Map(files),
+    unchanged,
+  });
+  const kind = (anchor, page) => Anchors.reanchorElement(anchor, page).kind;
   const node = {
     kind: "element",
     exact: "Node",
     element: { selector: "#db", tag: "g", text: "Primary DB" },
     sha256: a,
   };
-  assert.equal(Anchors.reanchorElement(node, facts("The Primary DB (writer)", [])).kind, "carried");
-  assert.equal(Anchors.reanchorElement(node, facts("Replica", [])).kind, "outdated");
-  assert.equal(Anchors.reanchorElement(node, facts(undefined, [])).kind, "outdated", "page gone");
+  assert.equal(
+    kind(node, facts('<svg><g id="db"><text>The Primary  DB</text></g></svg>')),
+    "carried",
+  );
+  // The text elsewhere on the page is not the element.
+  assert.equal(kind(node, facts('<p>Primary DB</p><svg><g id="db">Replica</g></svg>')), "outdated");
+  assert.equal(kind(node, facts("<p>Primary DB</p>")), "outdated", "no such element");
+  assert.equal(kind(node, facts(undefined)), "outdated", "page gone");
+  assert.equal(kind(node, facts("<p>Replica</p>", [], true)), "carried", "page bytes unchanged");
+  const item = {
+    kind: "element",
+    exact: "Item",
+    element: { selector: "ul > li:nth-of-type(2)", tag: "li", text: "Second step" },
+    sha256: a,
+  };
+  assert.equal(kind(item, facts("<ul><li>First<li>Second step<li>Third</ul>")), "carried");
+  assert.equal(kind(item, facts("<ul><li>Zero<li>First<li>Second step</ul>")), "outdated", "moved");
   const picture = {
     kind: "element",
     exact: "Map",
-    element: { selector: "img", tag: "img", src: "map.png" },
+    element: { selector: "img.map", tag: "img", src: "docs/img/map.png" },
     sha256: a,
   };
-  assert.equal(Anchors.reanchorElement(picture, facts("", [["map.png", a]])).kind, "carried");
-  assert.equal(Anchors.reanchorElement(picture, facts("", [["map.png", b]])).kind, "outdated");
+  const page = '<p>x</p><img class="map" src="img/map.png?v=2">';
+  assert.equal(kind(picture, facts(page, [["docs/img/map.png", a]])), "carried");
+  assert.equal(kind(picture, facts(page, [["docs/img/map.png", b]])), "outdated", "new bytes");
+  assert.equal(
+    kind(picture, facts('<img class="map" src="img/other.png">', [["docs/img/map.png", a]])),
+    "outdated",
+    "another picture there",
+  );
   const region = {
     ...picture,
     kind: "region",
     box: { x: 0, y: 0, w: 1, h: 1, naturalWidth: 2, naturalHeight: 2 },
   };
-  assert.deepEqual(Anchors.reanchorElement(region, facts("", [["map.png", a]])), {
+  assert.deepEqual(Anchors.reanchorElement(region, facts(page, [["docs/img/map.png", a]])), {
     kind: "carried",
     anchor: region,
   });
-  assert.equal(Anchors.reanchorElement(region, facts("", [])).kind, "outdated", "picture gone");
+  assert.equal(kind(region, facts("<p>no picture</p>", [["docs/img/map.png", a]])), "outdated");
   const rule = {
     kind: "element",
     exact: "Rule",
     element: { selector: "hr", tag: "hr" },
     sha256: a,
   };
-  assert.equal(Anchors.reanchorElement(rule, facts("", [["index.html", a]])).kind, "carried");
-  assert.equal(Anchors.reanchorElement(rule, facts("", [["index.html", b]])).kind, "outdated");
+  assert.equal(kind(rule, facts("<hr>", [], true)), "carried");
+  assert.equal(kind(rule, facts("<hr>", [])), "outdated", "nothing to tell it is the same");
+});
+
+test("the page reader picks elements by the selectors the viewer writes, in linear time", () => {
+  const root = Dom.parse(
+    '<!doctype html><main><section class="card main"><h2 data-testid="t">A &amp; B</h2>' +
+      '<p>one<p>two<script>if (a < b) "<p>"</script></section><a href="/x" aria-label="Go">go</a></main>',
+  );
+  const texts = (selector) => Dom.select(root, selector).map((element) => Dom.textOf(element));
+  assert.deepEqual(texts('h2[data-testid="t"]'), ["A & B"]);
+  // As the viewer reads an element's text (textContent): a script's text is in it.
+  assert.deepEqual(texts("section.card > p:nth-of-type(2)"), ['twoif (a < b) "<p>"']);
+  assert.deepEqual(texts('a[aria-label="Go"]'), ["go"]);
+  assert.deepEqual(texts("main > section.main"), ['A & Bonetwoif (a < b) "<p>"']);
+  assert.deepEqual(texts("#nothing"), []);
+  assert.deepEqual(texts("main p"), [], "a descendant combinator is not read");
+  assert.deepEqual(texts("p:hover"), [], "nor a pseudo-class");
+  for (const html of ["<div>".repeat(100_000), "<p a='".repeat(100_000), "<li>".repeat(100_000)]) {
+    const started = performance.now();
+    Dom.select(Dom.parse(html), "div > div:nth-of-type(1)");
+    assert.ok(performance.now() - started < 1000, `${html.slice(0, 6)}… took too long`);
+  }
 });
 
 test("a comment-only submission keeps the status it found and is no request for changes", () => {

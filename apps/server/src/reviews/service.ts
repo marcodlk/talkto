@@ -206,7 +206,7 @@ interface Frame {
 export class Memory extends Context.Service<
   Memory,
   {
-    readonly texts: Map<string, string>;
+    readonly texts: Map<string, Contents.Source>;
     readonly frames: Map<string, Frame>;
     /** Objects being uploaded by requests still running (contents.ts). */
     readonly staged: Map<string, number>;
@@ -418,27 +418,38 @@ type Texts = Contents.Texts;
  * page's text, or for an element or a region to what the same page shows. A change of format, or a
  * page the version no longer has, makes it outdated.
  */
-const carry = (place: Model.Place, content: Model.Content, texts: Texts): Anchors.Reanchored => {
+const carry = (
+  place: Model.Place,
+  content: Model.Content,
+  texts: Texts,
+  from: Model.Content | null,
+): Anchors.Reanchored => {
   const anchor = place.anchor;
   if (content.kind === "markdown")
     return place.page === null && anchor.kind === "text"
       ? Anchors.reanchor(anchor, content.markdown)
       : { kind: "outdated" };
   if (place.page === null) return { kind: "outdated" };
-  const text = texts.get(place.page);
+  const page = texts.get(place.page);
+  const now = Site.fileAt(content.manifest, place.page);
+  const before = from?.kind === "site" ? Site.fileAt(from.manifest, place.page) : null;
+  // A page whose bytes did not change shows every comment where it was.
+  const unchanged = now !== null && before !== null && now.sha256 === before.sha256;
   if (anchor.kind !== "text")
     return Anchors.reanchorElement(anchor, {
       path: place.page,
-      text,
+      page,
       files: new Map(content.manifest.files.map((file) => [file.path, file.sha256])),
+      unchanged,
     });
-  return text === undefined ? { kind: "outdated" } : Anchors.reanchor(anchor, text);
+  if (page === undefined) return { kind: "outdated" };
+  return unchanged ? { kind: "carried", anchor } : Anchors.reanchor(anchor, page.text);
 };
 /** What submitting does with a draft, given the review's current version and its page texts. */
 const fitOf = (draft: Model.DraftRow, current: Model.VersionRow, texts: Texts): Fit =>
   draft.target.kind === "reply" || draft.target.version === current.number
     ? "current"
-    : carry(draft.target, current.content, texts).kind;
+    : carry(draft.target, current.content, texts, null).kind;
 /**
  * Place a new comment in a version. Markdown: the quote must be found once (`Anchors.locate`). A
  * page: the quote is looked for in the page's text; a person's comment the text does not hold once
@@ -480,7 +491,7 @@ const place = (
     return Effect.succeed({ anchor: located.anchor, page: null, htmlAnchor: null });
   }
   const page = selector.page ?? content.manifest.entry;
-  const text = texts.get(page);
+  const text = texts.get(page)?.text;
   if (text === undefined)
     return refuse(
       `Version ${version} has no page ${page}. Name one of its .html files as page (read_review lists them).`,
@@ -1232,6 +1243,7 @@ export const layer = Layer.effect(
                 if (body === null) return yield* Effect.die("A replayed revision is gone");
                 const { row, status, conversation } = yield* revisable(tx, author, input.reviewId);
                 const number = row.currentVersion + 1;
+                const previous = yield* tx.reviews.version(row.id, row.currentVersion);
                 const carried: Array<typeof RV.Moved.Type> = [];
                 const outdated: Array<typeof RV.Moved.Type> = [];
                 for (const annotation of yield* tx.reviews.annotations(row.id)) {
@@ -1242,7 +1254,7 @@ export const layer = Layer.effect(
                     thread.version !== row.currentVersion
                   )
                     continue;
-                  const next = carry(thread, body.content, body.texts);
+                  const next = carry(thread, body.content, body.texts, previous?.content ?? null);
                   const item = { annotationId: annotation.id, quote: thread.anchor.exact };
                   if (next.kind === "carried") {
                     carried.push(item);
@@ -1508,7 +1520,7 @@ export const layer = Layer.effect(
                     ? peeked.current.content.manifest.entry
                     : ""),
               ])
-            : new Map<string, string>();
+            : new Map<string, Contents.Page>();
         return yield* run(access, "reviews.draft", (tx) =>
           Effect.gen(function* () {
             const person = yield* personOf(tx, access, profile, at);
@@ -1770,7 +1782,7 @@ export const layer = Layer.effect(
                 const next =
                   target.version === row.currentVersion
                     ? ({ kind: "carried", anchor: target.anchor } as const)
-                    : carry(target, version.content, texts);
+                    : carry(target, version.content, texts, null);
                 const thread: Model.Thread =
                   next.kind === "carried"
                     ? {

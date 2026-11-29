@@ -810,6 +810,53 @@ test("serving a file and reading a review write nothing once the files key exist
   );
 });
 
+test("a comment on an element follows that element, not its words elsewhere on the page", async (t) => {
+  const s = await setup(t);
+  const home = (body) => ({
+    entry: "index.html",
+    files: [
+      { path: "index.html", text: page("Home", body) },
+      { path: "notes.html", text: page("Notes", "<p>Primary DB notes, the same twice.</p>") },
+    ],
+  });
+  const id = (
+    await s.publish({
+      markdown: undefined,
+      site: home('<svg><g id="db"><text>Primary DB</text></g></svg><p>Replica</p>'),
+    })
+  ).data.review.id;
+  const node = { kind: "element", element: { selector: "#db", tag: "g", text: "Primary DB" } };
+  assert.equal(
+    (await draft(s, s.alice, id, "Diagram node", "Writer?", { page: "index.html", target: node }))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await draft(s, s.alice, id, "the same twice", "Why?", { page: "notes.html" })).status,
+    200,
+  );
+  await submit(s, s.alice, id, "comment");
+  const ids = (await s.call("read_review", { participantId: s.author, reviewId: id })).data
+    .annotations;
+  const [onNode, onNotes] = [ids[0].id, ids[1].id];
+  // The words move out of the node; the notes page keeps its bytes.
+  const revised = await s.call("revise_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    reviewId: id,
+    site: home('<svg><g id="db"><text>Replica</text></g></svg><p>Primary DB</p>'),
+    note: "Swap",
+  });
+  assert.deepEqual(
+    revised.data.carried.map((item) => item.annotationId),
+    [onNotes],
+  );
+  assert.deepEqual(
+    revised.data.outdated.map((item) => item.annotationId),
+    [onNode],
+  );
+});
+
 /** Every object of this server's review files in the bucket. */
 const objects = async (s) => {
   const listed = await (await s.x.bucket()).list({ prefix: `reviews/${s.server.id}/` });
