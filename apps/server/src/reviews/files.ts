@@ -1,5 +1,6 @@
 import { Context, Effect, Encoding, Schema } from "effect";
 import type * as M from "@talkto/api/models";
+import * as RV from "@talkto/api/reviews";
 
 /*
   HTML versions' files. Their bytes live in the deployment's transfer bucket (the `TRANSFERS`
@@ -117,6 +118,12 @@ export const token = async (
   version: number,
   expires: number,
 ) => `${version}.${expires}.${await mac(secret, reviewId, version, expires)}`;
+/** A token's version digits: as many as the largest version (`RV.maxVersions`) has. */
+export const versionDigits = String(RV.maxVersions).length;
+const tokenPattern = new RegExp(
+  `^(\\d{1,${versionDigits}})\\.(\\d{1,12})\\.([A-Za-z0-9_-]{22})$`,
+  "u",
+);
 /** The version a token opens, or null when it is malformed, forged or expired. */
 export const verify = async (
   secret: string,
@@ -124,7 +131,7 @@ export const verify = async (
   value: string,
   nowMs: number,
 ): Promise<number | null> => {
-  const match = /^(\d{1,2})\.(\d{1,12})\.([A-Za-z0-9_-]{22})$/u.exec(value);
+  const match = tokenPattern.exec(value);
   if (match === null) return null;
   const version = Number(match[1]);
   const expires = Number(match[2]);

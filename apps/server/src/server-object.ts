@@ -849,10 +849,6 @@ export class TalkToServer extends DurableObject<Env> {
   protected meteringTime() {
     return M.Timestamp.make(DateTime.formatIso(DateTime.nowUnsafe()));
   }
-  /**
-   * Messages committed against this server's current block that the quota authority has not been
-   * told about yet, so an organization's usage count can be exact. Never refills or settles.
-   */
   /** One file of an HTML review version, behind its signed address (reviews/route.ts). */
   async reviewFile(request: Reviews.FileRequest): Promise<Reviews.Served> {
     return this.operation(
@@ -889,6 +885,10 @@ export class TalkToServer extends DurableObject<Env> {
       () => null,
     );
   }
+  /**
+   * Messages committed against this server's current block that the quota authority has not been
+   * told about yet, so an organization's usage count can be exact. Never refills or settles.
+   */
   async unreportedUsage() {
     return this.operation(
       async () => LocalMeter.unreported(this.ctx.storage),

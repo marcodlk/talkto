@@ -398,3 +398,13 @@ test("a server's memory holds entries up to a byte budget, dropping the least re
   );
   assert.equal(cache.bytes(), 10);
 });
+
+test("a files token names a version of at most as many digits as the largest version", async () => {
+  const reviewId = "5b0f1c1e-7a52-4c3e-9a6f-2f4f3b1d9c10";
+  const key = "A".repeat(43);
+  const expires = Math.floor(Date.now() / 1000) + 3600;
+  const last = await Files.token(key, reviewId, RV.maxVersions, expires);
+  assert.equal(await Files.verify(key, reviewId, last, Date.now()), RV.maxVersions);
+  const longer = await Files.token(key, reviewId, 10 ** Files.versionDigits, expires);
+  assert.equal(await Files.verify(key, reviewId, longer, Date.now()), null);
+});

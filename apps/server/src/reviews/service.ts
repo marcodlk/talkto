@@ -996,7 +996,7 @@ export const layer = Layer.effect(
 
     const fileOf = Effect.fn("Reviews.file")(function* (request: FileRequest) {
       const now = yield* Clock.currentTimeMillis;
-      const claimed = /^(\d{1,2})\./u.exec(request.token);
+      const claimed = new RegExp(`^(\\d{1,${Files.versionDigits}})\\.`, "u").exec(request.token);
       if (!deployment.enabled || claimed === null) return { kind: "refused" } as const;
       const found = yield* persistence
         .transaction("reviews.file", (tx) =>

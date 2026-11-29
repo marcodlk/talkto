@@ -162,15 +162,19 @@ export const serve = async (
   if (served.kind === "refused")
     return refusal(403, "This address has expired or is not valid. Reload the review.", head);
   if (served.kind === "missing") return refusal(404, "This version has no such file.", head);
-  const object = env.TRANSFERS === undefined ? null : await env.TRANSFERS.get(served.key);
-  if (object === null) return refusal(404, "This file is gone.", head);
+  // HEAD reads the object's metadata only: no body is fetched to be thrown away.
+  const bucket = env.TRANSFERS;
+  const object = bucket === undefined ? null : head ? await bucket.head(served.key) : null;
+  const body = bucket === undefined || head ? null : await bucket.get(served.key);
+  const found = object ?? body;
+  if (found === null) return refusal(404, "This file is gone.", head);
   return respond(
     200,
-    object.body,
+    body?.body ?? null,
     {
       "content-type": served.contentType,
       "cache-control": "private, max-age=300",
-      etag: `"${object.etag}"`,
+      etag: `"${found.etag}"`,
     },
     head,
   );

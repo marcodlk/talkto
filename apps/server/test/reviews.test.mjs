@@ -791,6 +791,10 @@ test("an HTML site is published, read and served from its signed address with a 
     assert.ok((await frame.text()).includes("with the annotation bridge"), search);
     assert.ok(csp(frame).includes("connect-src 'none'"));
   }
+  const headed = await s.x.raw(`${base.pathname}style.css`, { method: "HEAD" });
+  assert.equal(headed.status, 200);
+  assert.match(headed.headers.get("etag") ?? "", /^".+"$/u);
+  assert.equal(await headed.text(), "");
   const style = await s.x.raw(frameUrl.pathname.replace(/setup\.html$/u, "style.css"));
   assert.equal(style.status, 200);
   assert.equal(style.headers.get("content-type"), "text/css; charset=utf-8");

@@ -167,7 +167,10 @@ CREATE TABLE IF NOT EXISTS review_keys (
 ) STRICT;
 
 -- History size (history-size.sql): 128 bytes a version, thread or submission plus its text. An
--- HTML version counts its manifest; its files are in the bucket.
+-- HTML version counts its manifest; its files are in the bucket. Nothing here subtracts it again:
+-- review rows are not pruned with message history, only deleted with their server, so a server's
+-- reviews grow its history size for good. That matters only on hosted plans that cap history;
+-- self-hosted servers have no cap. Known and left as it is (review notes, 2026-11-28).
 CREATE TRIGGER IF NOT EXISTS review_versions_size_insert AFTER INSERT ON review_versions BEGIN
   UPDATE history_size SET bytes = bytes + 128
     + coalesce(length(CAST(NEW.markdown AS BLOB)), 0) + coalesce(length(CAST(NEW.site AS BLOB)), 0)

@@ -427,10 +427,14 @@ export const make = ({
          ORDER BY created_at, rowid`,
         [docId, authorId],
       ).pipe(
-        Effect.map((rows) =>
-          rows.flatMap((row) => {
+        // The table's checks make every row a reply or a placed comment: one that is neither is
+        // a defect, never a draft dropped from the list while it still counts toward the limit.
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, (row) => {
             const draft = toDraft(row);
-            return draft === null ? [] : [draft];
+            return draft === null
+              ? Effect.die(`Draft ${row.id} is neither a reply nor placed`)
+              : Effect.succeed(draft);
           }),
         ),
       ),
