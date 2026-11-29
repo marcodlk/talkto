@@ -210,9 +210,12 @@ export class Memory extends Context.Service<
     readonly frames: Map<string, Frame>;
     /** Objects being uploaded by requests still running (contents.ts). */
     readonly staged: Map<string, number>;
+    /** The server's file-address key once it is stored: it never changes. */
+    readonly key: { value: string | null };
   }
 >()("@talkto/reviews/Memory") {}
-export const memory = () => Memory.of({ texts: new Map(), frames: new Map(), staged: new Map() });
+export const memory = () =>
+  Memory.of({ texts: new Map(), frames: new Map(), staged: new Map(), key: { value: null } });
 /** Document reviews' application service. */
 export class Reviews extends Context.Service<Reviews, Interface>()("@talkto/Reviews") {}
 
@@ -552,7 +555,21 @@ export const layer = Layer.effect(
     const wakes = yield* WakeSchedule.WakeSchedule;
     const deployment = yield* Deployment;
     const files = yield* Files.ReviewFiles;
-    const { texts: textCache, frames, staged } = yield* Memory;
+    const { texts: textCache, frames, staged, key: fileKey } = yield* Memory;
+    /**
+     * The server's file-address key: remembered, read, or made the first time a person reads an
+     * HTML review, so serving a file and reading a review write nothing after that.
+     */
+    const storedSecret = Effect.fn("Reviews.storedSecret")(function* (tx: Store.Session) {
+      if (fileKey.value !== null) return fileKey.value;
+      const stored = yield* tx.reviews.fileKey();
+      if (stored !== null) fileKey.value = stored;
+      return stored;
+    });
+    // A key made here is remembered once read back: it is stored only if this transaction commits.
+    const secretOf = Effect.fn("Reviews.secretOf")(function* (tx: Store.Session) {
+      return (yield* storedSecret(tx)) ?? (yield* tx.reviews.createFileKey(Files.newKey()));
+    });
 
     const run = <A, F>(
       access: AccessContext,
@@ -965,14 +982,16 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const serverId = yield* tx.serverIdentity();
             const version = yield* tx.reviews.version(request.reviewId, Number(claimed[1]));
-            const keyed = yield* tx.reviews.fileKey(Files.newKey());
+            const keyed = yield* storedSecret(tx);
             return { serverId, version, keyed };
           }),
         )
         .pipe(Effect.orElseSucceed(() => null));
-      if (found === null || found.version === null) return { kind: "refused" } as const;
+      const keyed = found?.keyed ?? null;
+      if (found === null || found.version === null || keyed === null)
+        return { kind: "refused" } as const;
       const verified = yield* Effect.promise(() =>
-        Files.verify(found.keyed, request.reviewId, request.token, now),
+        Files.verify(keyed, request.reviewId, request.token, now),
       );
       if (verified === null) return { kind: "refused" } as const;
       if (found.version.content.kind !== "site") return { kind: "missing" } as const;
@@ -1291,7 +1310,6 @@ export const layer = Layer.effect(
       }),
       read: Effect.fn("Reviews.read")(function* (access, reader, input, origin) {
         const at = yield* Clock.currentTimeMillis;
-        const fresh = Files.newKey();
         const found = yield* run(access, "reviews.read", (tx) =>
           Effect.gen(function* () {
             yield* readerCheck(tx, reader);
@@ -1312,7 +1330,7 @@ export const layer = Layer.effect(
             const submissions = yield* tx.reviews.submissions(row.id);
             const person = reader.kind === "person" ? yield* tx.person(access.principalKey) : null;
             const drafts = person === null ? [] : yield* tx.reviews.drafts(row.id, person.id);
-            const secret = version.content.kind === "site" ? yield* tx.reviews.fileKey(fresh) : "";
+            const secret = version.content.kind === "site" ? yield* secretOf(tx) : "";
             const viewer =
               reader.kind === "person"
                 ? {

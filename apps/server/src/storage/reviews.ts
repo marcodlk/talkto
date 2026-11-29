@@ -226,6 +226,11 @@ export const make = ({
     one(versionRow, query, bindings).pipe(
       Effect.map((row) => (row === null ? null : toVersion(row))),
     );
+  const secret = () =>
+    one(
+      Schema.Struct({ secret: Schema.String }),
+      "SELECT secret FROM review_keys WHERE singleton=1",
+    ).pipe(Effect.map((row) => row?.secret ?? null));
   const oneDraft = (query: string, bindings: ReadonlyArray<SqlStorageValue>) =>
     one(draftRow, query, bindings).pipe(Effect.map((row) => (row === null ? null : toDraft(row))));
   return {
@@ -507,15 +512,11 @@ export const make = ({
          WHERE review_versions.site IS NOT NULL`,
         [],
       ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.sha256)))),
-    fileKey: (fresh) =>
+    fileKey: () => secret(),
+    createFileKey: (fresh) =>
       run("INSERT OR IGNORE INTO review_keys(singleton, secret) VALUES(1, ?)", [fresh]).pipe(
-        Effect.andThen(
-          one(
-            Schema.Struct({ secret: Schema.String }),
-            "SELECT secret FROM review_keys WHERE singleton=1",
-          ),
-        ),
-        Effect.map((row) => row?.secret ?? fresh),
+        Effect.andThen(secret()),
+        Effect.map((found) => found ?? fresh),
       ),
   };
 };

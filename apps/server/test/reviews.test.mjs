@@ -770,6 +770,36 @@ test("an HTML site is published, read and served from its signed address with a 
   assert.equal(forgedFrame.status, 403);
 });
 
+test("serving a file and reading a review write nothing once the files key exists", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish({ markdown: undefined, site: site() })).data.review.id;
+  const first = (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data;
+  const base = new URL(first.version.site.filesUrl).pathname;
+  const writes = async (work) => {
+    await s.x.control(`cost?server=${s.server.id}`, "start");
+    await work();
+    const cost = await (await s.x.control(`cost?server=${s.server.id}`, "take")).json();
+    return cost.statements.filter((statement) => !/^\s*(SELECT|WITH)\b/iu.test(statement.query));
+  };
+  assert.deepEqual(
+    await writes(async () => {
+      for (const path of ["index.html", "style.css", "img/map.png"])
+        assert.equal((await s.x.raw(`${base}${path}`)).status, 200, path);
+      assert.equal((await s.x.raw(`${base}nothing.html`)).status, 404);
+    }),
+    [],
+    "file requests",
+  );
+  assert.deepEqual(
+    await writes(async () => {
+      assert.equal((await s.alice("GET", `${s.root}/reviews/${id}`)).status, 200);
+      await s.call("read_review", { participantId: s.critic, reviewId: id });
+    }),
+    [],
+    "reads",
+  );
+});
+
 /** Every object of this server's review files in the bucket. */
 const objects = async (s) => {
   const listed = await (await s.x.bucket()).list({ prefix: `reviews/${s.server.id}/` });

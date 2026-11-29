@@ -74,6 +74,8 @@ export interface ReviewStore {
   /** The SHA-256 of every file a version of any review holds. */
   readonly referencedFiles: () => Read<ReadonlySet<string>>;
 
-  /** The server's file-address key, made from `fresh` the first time it is asked for. */
-  readonly fileKey: (fresh: string) => Read<string>;
+  /** The server's file-address key, or null before the first HTML review is read. */
+  readonly fileKey: () => Read<string | null>;
+  /** Make the server's file-address key from `fresh`, unless it has one; the key it holds. */
+  readonly createFileKey: (fresh: string) => Read<string>;
 }
