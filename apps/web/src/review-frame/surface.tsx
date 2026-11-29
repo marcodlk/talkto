@@ -14,7 +14,8 @@ import {
   click elsewhere, or Escape, closes it while nothing is typed in it; with text typed it stays open
   and nudges (a short shake and an accent flash, the flash alone under reduced motion), the click
   does nothing else, and the text box takes the focus back. The close button with text typed keeps
-  the text (the surface's `keep`: a draft, or the summary), so nothing typed is lost silently.
+  the text (the surface's `keep`: a draft, or the summary) and closes once it is kept; when it
+  cannot be kept the surface stays open with the text, so nothing typed is lost.
 
   A click in the page frame never reaches this document: the frame taking the focus stands for it
   (`blur`), and the page's own reports (a pin, a link) are held back for a moment (`guarded`), so a
@@ -46,8 +47,11 @@ export interface SurfaceSpec {
   readonly key: string;
   /** Whether text is typed in it. */
   readonly dirty?: () => boolean;
-  /** Keep what is typed, for the close button. */
-  readonly keep?: () => void;
+  /**
+   * Keep what is typed, for the close button: whether it was kept. The surface closes once it is;
+   * one that could not be kept stays open with its text.
+   */
+  readonly keep?: () => Promise<boolean> | boolean;
   /** Runs once it closes, however it closes. */
   readonly onClosed?: () => void;
 }
@@ -61,7 +65,7 @@ export interface Surfaces {
   readonly show: (spec: SurfaceSpec) => boolean;
   /** Close it as if clicked away from: refused (a nudge) while text is typed. */
   readonly dismiss: () => boolean;
-  /** Close it from its close button: text typed is kept. */
+  /** Close it from its close button: text typed is kept first, or the surface stays open. */
   readonly closeButton: () => void;
   /** Close it now, with no checks (after its work is saved). */
   readonly close: () => void;
@@ -112,8 +116,14 @@ export function useSurfaces(): Surfaces {
     return true;
   }, [close, nudge]);
   const closeButton = useCallback(() => {
-    if (typedIn(current.current)) current.current?.keep?.();
-    close();
+    const spec = current.current;
+    if (spec?.keep === undefined || !typedIn(spec)) {
+      close();
+      return;
+    }
+    void Promise.resolve(spec.keep()).then((kept) => {
+      if (kept && current.current === spec) close();
+    });
   }, [close]);
 
   useEffect(() => {

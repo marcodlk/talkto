@@ -20,7 +20,7 @@ import { Steps, TopBar, type Mode, type Preset } from "./bar.js";
 import { Counts, FileTree } from "./tree.js";
 import { DraftBody, DraftCard, Rail, Thread, ThreadBody, type Mark } from "./comments.js";
 import { SubmitSurface } from "./submit.js";
-import { Popover, spotOf, useSurfaces, type Spot } from "./surface.js";
+import { Popover, spotOf, useSurfaces, type Spot, type SurfaceSpec } from "./surface.js";
 import { commentOf, headingOf, isPicture, regionOf, type Pending } from "./targets.js";
 import { MarkdownDocument } from "./markdown.js";
 import { Lightbox } from "./region.js";
@@ -97,11 +97,19 @@ type View =
       readonly kind: "composer";
       readonly at: Spot;
       readonly pending: Pending;
+      /** The version and page the comment is on, as they were when it was opened. */
+      readonly on: Where;
       readonly cancel: (() => void) | null;
     }
   | { readonly kind: "thread"; readonly at: Spot; readonly id: string }
   | { readonly kind: "submit"; readonly at: Spot }
   | { readonly kind: "files" };
+
+/** Where a new comment goes: the version read, and on an HTML version the page. */
+interface Where {
+  readonly version: number;
+  readonly page: string | null;
+}
 
 /** The picture a region lightbox shows. */
 type Picture = Extract<Pending, { kind: "element" }>;
@@ -118,7 +126,10 @@ export function ReviewFrame({
   const api = useMemo(() => reviewApi(serverId, reviewId), [serverId, reviewId]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [version, setVersion] = useState<number | null>(null);
+  // A failed read, cleared by the next read that works; a refused write, kept until the next write
+  // works or the reader dismisses it.
   const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
@@ -183,16 +194,18 @@ export function ReviewFrame({
     setBusy(true);
     try {
       const result = await work();
-      setError(null);
+      setFailure(null);
       return result;
     } catch (cause) {
-      setError(problem(cause));
+      setFailure(problem(cause));
       return null;
     } finally {
       await load(version);
       setBusy(false);
     }
   };
+  /** Run a write: whether it went through. */
+  const done = async <A,>(work: () => Promise<A>) => (await act(work)) !== null;
 
   const data = detail?.data;
   const review = data?.review;
@@ -352,10 +365,12 @@ export function ReviewFrame({
     );
   const listedDrafts = commentDrafts.filter(listedOn);
   const fileCount = shownPage === null ? null : countOf(counts, shownPage);
+  // An open popover shows a refused write beside what was typed in it; otherwise the notes do.
+  const popover = view !== null && view.kind !== "files";
 
   const openSurface = (
     next: Exclude<View, { kind: "files" }>,
-    spec: { dirty?: () => boolean; keep?: () => void; onClosed?: () => void } = {},
+    spec: Pick<SurfaceSpec, "dirty" | "keep" | "onClosed"> = {},
     initial = "",
   ) => {
     const opened = surfaces.show({
@@ -374,25 +389,28 @@ export function ReviewFrame({
     return true;
   };
   const dirty = () => typed.current.trim() !== "";
-  const saveComment = async (pending: Pending, body: string, kept: boolean) => {
+  /** Save a comment as a draft: whether it was saved. A refused one keeps its composer open. */
+  const saveComment = async (pending: Pending, on: Where, body: string, kept: boolean) => {
     const result = await act(() =>
-      api.comment({ version: shown, ...commentOf(pending, shownPage ?? undefined, body) }),
+      api.comment({ version: on.version, ...commentOf(pending, on.page ?? undefined, body) }),
     );
-    if (result === null) return;
+    if (result === null) return false;
     const id = result.data.draft.id;
     setSelected(id);
     if (kept)
       setToast({
-        text: `Kept as a draft${shownPage === null ? "" : ` on ${nameOf(shownPage)}`}.`,
+        text: `Kept as a draft${on.page === null ? "" : ` on ${nameOf(on.page)}`}.`,
         discard: () => void act(() => api.remove(id)),
       });
+    return true;
   };
   const compose = (pending: Pending, at: Spot, cancel: (() => void) | null) => {
+    const on: Where = { version: shown, page: shownPage };
     const opened = openSurface(
-      { kind: "composer", at, pending, cancel },
+      { kind: "composer", at, pending, on, cancel },
       {
         dirty,
-        keep: () => void saveComment(pending, typed.current.trim(), true),
+        keep: () => saveComment(pending, on, typed.current.trim(), true),
         onClosed: () => cancel?.(),
       },
     );
@@ -411,17 +429,17 @@ export function ReviewFrame({
       { kind: "thread", at, id },
       {
         dirty,
-        keep: () => {
+        keep: async () => {
           const body = typed.current.trim();
           const thread = data.annotations.find((item) => item.id === id);
-          if (thread === undefined) return;
-          void act(() => api.reply(thread.id, body)).then((result) => {
-            if (result !== null)
-              setToast({
-                text: "Reply kept as a draft.",
-                discard: () => void act(() => api.remove(result.data.draft.id)),
-              });
+          if (thread === undefined) return false;
+          const result = await act(() => api.reply(thread.id, body));
+          if (result === null) return false;
+          setToast({
+            text: "Reply kept as a draft.",
+            discard: () => void act(() => api.remove(result.data.draft.id)),
           });
+          return true;
         },
       },
     );
@@ -440,6 +458,7 @@ export function ReviewFrame({
         keep: () => {
           setSummary(typed.current);
           setToast({ text: "Summary kept for when you submit." });
+          return true;
         },
       },
       summary,
@@ -590,7 +609,7 @@ export function ReviewFrame({
           submitOpen={view?.kind === "submit"}
           onSubmit={openSubmit}
         />
-        {(!current || error !== null || note !== null) && (
+        {(!current || error !== null || note !== null || (failure !== null && !popover)) && (
           <div className="rv-notes">
             {!current && (
               <p className="rf-note">
@@ -604,6 +623,19 @@ export function ReviewFrame({
             {error !== null && (
               <p className="rf-error" role="alert">
                 {error}
+              </p>
+            )}
+            {failure !== null && !popover && (
+              <p className="rf-error" role="alert">
+                {failure}{" "}
+                <button
+                  type="button"
+                  className="rv-x"
+                  aria-label="Dismiss"
+                  onClick={() => setFailure(null)}
+                >
+                  ✕
+                </button>
               </p>
             )}
             {note !== null && (
@@ -762,12 +794,8 @@ export function ReviewFrame({
                           busy={busy}
                           onSelect={() => choose(item.id, item.page)}
                           onZoom={zoomOf(item.anchor, item.htmlAnchor, item.page)}
-                          onEdit={async (body) => {
-                            await act(() => api.edit(item.id, body, item.suggestion));
-                          }}
-                          onDelete={async () => {
-                            await act(() => api.remove(item.id));
-                          }}
+                          onEdit={(body) => done(() => api.edit(item.id, body, item.suggestion))}
+                          onDelete={() => done(() => api.remove(item.id))}
                         />
                       ))}
                     </ol>
@@ -802,18 +830,10 @@ export function ReviewFrame({
                         busy={busy}
                         onSelect={() => choose(thread.id, thread.page)}
                         onZoom={zoomOf(thread.anchor, thread.htmlAnchor, thread.page)}
-                        onReply={async (body) => {
-                          await act(() => api.reply(thread.id, body));
-                        }}
-                        onEditDraft={async (id, body) => {
-                          await act(() => api.edit(id, body, undefined));
-                        }}
-                        onDeleteDraft={async (id) => {
-                          await act(() => api.remove(id));
-                        }}
-                        onState={async (state) => {
-                          await act(() => api.setState(thread.id, state));
-                        }}
+                        onReply={(body) => done(() => api.reply(thread.id, body))}
+                        onEditDraft={(id, body) => done(() => api.edit(id, body, undefined))}
+                        onDeleteDraft={(id) => done(() => api.remove(id))}
+                        onState={(state) => done(() => api.setState(thread.id, state))}
                       />
                     ))}
                   </ol>
@@ -865,6 +885,11 @@ export function ReviewFrame({
                   : "Close review"
             }
           >
+            {failure !== null && (
+              <p className="rf-error rv-pop-error" role="alert">
+                {failure}
+              </p>
+            )}
             {view.kind === "composer" ? (
               <Composer
                 text={text}
@@ -884,9 +909,9 @@ export function ReviewFrame({
                 onSave={() => {
                   const body = text.trim();
                   if (body === "") return;
-                  const pending = view.pending;
-                  surfaces.close();
-                  void saveComment(pending, body, false);
+                  void saveComment(view.pending, view.on, body, false).then((saved) => {
+                    if (saved) surfaces.close();
+                  });
                 }}
               />
             ) : view.kind === "thread" ? (
@@ -902,16 +927,16 @@ export function ReviewFrame({
                 onReply={(threadId) => {
                   const body = text.trim();
                   if (body === "") return;
-                  setText("");
-                  void act(() => api.reply(threadId, body));
+                  void done(() => api.reply(threadId, body)).then((saved) => {
+                    if (saved) setText("");
+                  });
                 }}
                 onState={(threadId, state) => void act(() => api.setState(threadId, state))}
-                onEditDraft={async (id, body) => {
-                  await act(() => api.edit(id, body, undefined));
-                }}
+                onEditDraft={(id, body) => done(() => api.edit(id, body, undefined))}
                 onDeleteDraft={async (id) => {
-                  surfaces.close();
-                  await act(() => api.remove(id));
+                  const removed = await done(() => api.remove(id));
+                  if (removed) surfaces.close();
+                  return removed;
                 }}
                 onZoom={threadZoom(view.id)}
               />
@@ -945,8 +970,11 @@ export function ReviewFrame({
                   )
                     return;
                   const body = text.trim();
-                  surfaces.close();
-                  void act(() => api.withdraw(body === "" ? undefined : body));
+                  void done(() => api.withdraw(body === "" ? undefined : body)).then(
+                    (withdrawn) => {
+                      if (withdrawn) surfaces.close();
+                    },
+                  );
                 }}
               />
             )}
@@ -1074,8 +1102,8 @@ function ThreadSurface({
   readonly onText: (text: string) => void;
   readonly onReply: (id: RV.AnnotationId) => void;
   readonly onState: (id: RV.AnnotationId, state: "resolved" | "open") => void;
-  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<void>;
-  readonly onDeleteDraft: (id: RV.DraftId) => Promise<void>;
+  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<boolean>;
+  readonly onDeleteDraft: (id: RV.DraftId) => Promise<boolean>;
   readonly onZoom: (() => void) | undefined;
 }) {
   const thread = data.annotations.find((item) => item.id === id);

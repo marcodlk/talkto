@@ -107,8 +107,8 @@ export function DraftBody({
 }: {
   readonly draft: RV.Draft;
   readonly busy: boolean;
-  readonly onEdit: (body: string) => Promise<void>;
-  readonly onDelete: () => Promise<void>;
+  readonly onEdit: (body: string) => Promise<boolean>;
+  readonly onDelete: () => Promise<boolean>;
 }) {
   const [editing, setEditing] = useState(false);
   const [body, setBody] = useState<string>(draft.body);
@@ -120,7 +120,10 @@ export function DraftBody({
         onSubmit={(event) => {
           event.preventDefault();
           if (body.trim() === "") return;
-          void onEdit(body.trim()).then(() => setEditing(false));
+          // A failed save keeps the editor and its text; the review shows why.
+          void onEdit(body.trim()).then((saved) => {
+            if (saved) setEditing(false);
+          });
         }}
       >
         <textarea
@@ -199,8 +202,8 @@ export function DraftCard({
   readonly busy: boolean;
   readonly onSelect: () => void;
   readonly onZoom: (() => void) | undefined;
-  readonly onEdit: (body: string) => Promise<void>;
-  readonly onDelete: () => Promise<void>;
+  readonly onEdit: (body: string) => Promise<boolean>;
+  readonly onDelete: () => Promise<boolean>;
 }) {
   const item = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -283,10 +286,10 @@ export function Thread({
   readonly busy: boolean;
   readonly onSelect: () => void;
   readonly onZoom: (() => void) | undefined;
-  readonly onReply: (body: string) => Promise<void>;
-  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<void>;
-  readonly onDeleteDraft: (id: RV.DraftId) => Promise<void>;
-  readonly onState: (state: "resolved" | "open") => Promise<void>;
+  readonly onReply: (body: string) => Promise<boolean>;
+  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<boolean>;
+  readonly onDeleteDraft: (id: RV.DraftId) => Promise<boolean>;
+  readonly onState: (state: "resolved" | "open") => Promise<boolean>;
 }) {
   const [reply, setReply] = useState("");
   const item = useRef<HTMLLIElement>(null);
@@ -317,7 +320,9 @@ export function Thread({
             event.preventDefault();
             const body = reply.trim();
             if (body === "") return;
-            void onReply(body).then(() => setReply(""));
+            void onReply(body).then((saved) => {
+              if (saved) setReply("");
+            });
           }}
         >
           {thread.state === "open" && (
@@ -367,8 +372,8 @@ export function ThreadBody({
   readonly name: (id: string | undefined) => string;
   readonly showPage: boolean;
   readonly busy: boolean;
-  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<void>;
-  readonly onDeleteDraft: (id: RV.DraftId) => Promise<void>;
+  readonly onEditDraft: (id: RV.DraftId, body: string) => Promise<boolean>;
+  readonly onDeleteDraft: (id: RV.DraftId) => Promise<boolean>;
 }) {
   return (
     <>
