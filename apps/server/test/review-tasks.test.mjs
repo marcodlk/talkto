@@ -214,6 +214,7 @@ test("block with reviewId; changes requested keep it blocked with a note; a revi
     requestKey: randomUUID(),
     reviewId: id,
     decision: "request_changes",
+    version: 1,
     summary: "Say how to roll back.",
   });
   assert.equal(asked.data.review.status, "changes_requested");
@@ -290,6 +291,7 @@ test("only a person approves a review that decides a task; agents still comment 
         requestKey: randomUUID(),
         reviewId: id,
         decision: "approve",
+        version: 1,
       },
       true,
     );
@@ -310,6 +312,7 @@ test("only a person approves a review that decides a task; agents still comment 
     requestKey: randomUUID(),
     reviewId: id,
     decision: "request_changes",
+    version: 1,
     summary: "Say how to roll back.",
   });
   assert.equal(asked.data.review.status, "changes_requested");
@@ -339,6 +342,7 @@ test("an agent still approves a review that decides no task", async (t) => {
     requestKey: randomUUID(),
     reviewId: id,
     decision: "approve",
+    version: 1,
   });
   assert.equal(approved.data.review.status, "approved");
 });
@@ -353,6 +357,7 @@ test("an approval that leaves the review changes_requested does not approve the 
     requestKey: randomUUID(),
     reviewId: id,
     decision: "request_changes",
+    version: 1,
     summary: "Not yet.",
   });
   const approval = await s.submit(id, "approve");

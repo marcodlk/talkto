@@ -210,3 +210,12 @@ test("a picture's src names a file of the version only when it resolves inside i
   assert.equal(fileOfSrc("https://example.com/img/map.png", "guide/setup.html", files), null);
   assert.equal(fileOfSrc("missing.png", "guide/setup.html", files), null);
 });
+
+test("a decision waits while an older version is shown, and says which version to open", async (t) => {
+  const { decisionHold } = await load(t, "/src/review-frame/submit.tsx");
+  assert.equal(decisionHold(2, 2), null);
+  assert.equal(
+    decisionHold(1, 2),
+    "You are reading version 1. Open version 2 to approve it or request changes.",
+  );
+});

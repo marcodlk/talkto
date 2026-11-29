@@ -16,18 +16,10 @@ import {
   stepIndex,
   stepTargets,
 } from "./files.js";
-import { Steps, TopBar, statusLabel, type Mode, type Preset } from "./bar.js";
+import { Steps, TopBar, type Mode, type Preset } from "./bar.js";
 import { Counts, FileTree } from "./tree.js";
-import {
-  DraftBody,
-  DraftCard,
-  Rail,
-  Thread,
-  ThreadBody,
-  plural,
-  when,
-  type Mark,
-} from "./comments.js";
+import { DraftBody, DraftCard, Rail, Thread, ThreadBody, type Mark } from "./comments.js";
+import { SubmitSurface } from "./submit.js";
 import { Popover, spotOf, useSurfaces, type Spot } from "./surface.js";
 import { commentOf, headingOf, isPicture, regionOf, type Pending } from "./targets.js";
 import { MarkdownDocument } from "./markdown.js";
@@ -169,8 +161,12 @@ export function ReviewFrame({
     },
     [api],
   );
+  // The version read stays on screen: a newer one arriving is announced, never swapped in, so
+  // nothing is commented on or decided on a version the reader did not open.
   useEffect(() => {
-    void load(version);
+    void load(version).then((next) => {
+      if (version === null && next !== null) setVersion(next.data.version.number);
+    });
     const timer = setInterval(() => {
       if (document.visibilityState === "visible" && !busy) void load(version);
     }, pollMs);
@@ -545,10 +541,8 @@ export function ReviewFrame({
                 aria-label="Version"
                 value={shown}
                 onChange={(event) => {
-                  const n = Number(event.target.value);
-                  setVersion(n === review.currentVersion ? null : n);
+                  setVersion(Number(event.target.value));
                   setChanges(false);
-                  void load(n === review.currentVersion ? null : n);
                 }}
               >
                 {data.versions.map((item) => (
@@ -600,16 +594,9 @@ export function ReviewFrame({
           <div className="rv-notes">
             {!current && (
               <p className="rf-note">
-                You are reading version {shown}. Comments and reviews apply to version{" "}
-                {review.currentVersion}.{" "}
-                <button
-                  type="button"
-                  className="rf-link"
-                  onClick={() => {
-                    setVersion(null);
-                    void load(null);
-                  }}
-                >
+                You are reading version {shown}. Version {review.currentVersion} is current:
+                comments and decisions apply to it.{" "}
+                <button type="button" className="rf-link" onClick={() => setVersion(null)}>
                   Open the current version
                 </button>
               </p>
@@ -931,6 +918,7 @@ export function ReviewFrame({
             ) : (
               <SubmitSurface
                 data={data}
+                shown={shown}
                 name={name}
                 busy={busy}
                 text={text}
@@ -939,14 +927,17 @@ export function ReviewFrame({
                 onDecision={setDecision}
                 onSubmit={() => {
                   const body = text.trim();
-                  void act(() =>
-                    api.submit(review.currentVersion, decision, body === "" ? undefined : body),
-                  ).then((result) => {
-                    if (result === null) return;
-                    setSummary("");
-                    setDecision("comment");
-                    surfaces.close();
-                  });
+                  // A decision is on the version on screen; comments alone go to the current one,
+                  // where the drafts' fit was worked out.
+                  const on = decision === "comment" ? review.currentVersion : shown;
+                  void act(() => api.submit(on, decision, body === "" ? undefined : body)).then(
+                    (result) => {
+                      if (result === null) return;
+                      setSummary("");
+                      setDecision("comment");
+                      surfaces.close();
+                    },
+                  );
                 }}
                 onWithdraw={() => {
                   if (
@@ -1157,170 +1148,6 @@ function ThreadSurface({
             )}
           </div>
         </form>
-      )}
-    </div>
-  );
-}
-
-// Submission kinds arrive as strings (a newer server may add one): unknown kinds read generically.
-const verbs = new Map([
-  ["comment", "Commented"],
-  ["request_changes", "Requested changes"],
-  ["approve", "Approved"],
-]);
-const chips = new Map([
-  ["comment", "in_review"],
-  ["request_changes", "changes_requested"],
-  ["approve", "approved"],
-]);
-const decisions = [
-  ["comment", "Comment", "Publish your drafts; the status stays."],
-  ["request_changes", "Request changes", "The author revises before approval."],
-  ["approve", "Approve", "Approve this version."],
-] as const;
-
-/**
- * The reader's review: an optional summary, Comment, Request changes or Approve, and the drafts it
- * publishes. Withdraw is for the person who registered the author. Earlier submissions follow.
- */
-function SubmitSurface({
-  data,
-  name,
-  busy,
-  text,
-  onText,
-  decision,
-  onDecision,
-  onSubmit,
-  onWithdraw,
-}: {
-  readonly data: RV.ReviewDetail;
-  readonly name: (id: string | undefined) => string;
-  readonly busy: boolean;
-  readonly text: string;
-  readonly onText: (text: string) => void;
-  readonly decision: RV.SubmissionKind;
-  readonly onDecision: (kind: RV.SubmissionKind) => void;
-  readonly onSubmit: () => void;
-  readonly onWithdraw: () => void;
-}) {
-  const review = data.review;
-  const open = !final(review.status);
-  const drafts = data.drafts;
-  const outdated = drafts.filter((item) => item.fit === "outdated").length;
-  const quoteOf = (draft: RV.Draft) =>
-    draft.anchor?.exact ??
-    data.annotations.find((thread) => thread.id === draft.annotationId)?.anchor.exact ??
-    "";
-  const files = new Set(drafts.flatMap((item) => (item.page === undefined ? [] : [item.page])));
-  return (
-    <div className="rv-submit-pop">
-      {open ? (
-        <>
-          <textarea
-            aria-label="Review summary"
-            placeholder={`Summary of your review of version ${review.currentVersion} (optional)`}
-            rows={3}
-            value={text}
-            onChange={(event) => onText(event.target.value)}
-          />
-          <fieldset className="rv-decisions">
-            <legend className="rv-visually-hidden">Decision</legend>
-            {decisions.map(([kind, title, about]) => (
-              <label key={kind} className={`rv-decision rv-decision-${kind}`}>
-                <input
-                  type="radio"
-                  name="decision"
-                  value={kind}
-                  checked={decision === kind}
-                  onChange={() => onDecision(kind)}
-                />
-                <span>
-                  <b>{title}</b> <span className="rv-muted">{about}</span>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-          <div className="rv-going">
-            <p>
-              <strong>
-                {drafts.length === 0 ? "No drafts" : plural(drafts.length, "draft", "drafts")}
-              </strong>
-              {drafts.length > 0
-                ? ` ${files.size > 1 ? `across ${files.size} files ` : ""}go out with this review`
-                : " to publish"}
-              {outdated > 0
-                ? `; ${plural(outdated, "is", "are")} no longer in version ${review.currentVersion} and go out as outdated`
-                : ""}
-              .
-            </p>
-            {drafts.length > 0 && (
-              <ul>
-                {drafts.map((item) => (
-                  <li key={item.id}>
-                    {item.page !== undefined && <span className="rv-path-small">{item.page}</span>}{" "}
-                    {item.kind === "reply" ? "Reply on " : ""}
-                    {quoteOf(item).slice(0, 60)}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          <div className="rv-foot">
-            {data.viewer?.canWithdraw === true ? (
-              <button
-                type="button"
-                className="rf-quiet rv-withdraw"
-                disabled={busy}
-                onClick={onWithdraw}
-              >
-                Withdraw review
-              </button>
-            ) : (
-              <span />
-            )}
-            <button
-              type="button"
-              className="rv-primary"
-              disabled={busy || (decision === "comment" && drafts.length === 0)}
-              title={
-                decision === "comment" && drafts.length === 0
-                  ? "Comment on the document first"
-                  : undefined
-              }
-              onClick={onSubmit}
-            >
-              Submit review
-            </button>
-          </div>
-        </>
-      ) : (
-        <p className="rf-final">
-          This review is {statusLabel(review.status).toLowerCase()}. It is final.
-        </p>
-      )}
-      {data.submissions.length > 0 && (
-        <ol className="rf-history" aria-label="Earlier reviews">
-          {data.submissions
-            .slice()
-            .reverse()
-            .map((item) => (
-              <li key={item.id}>
-                <span className={`rf-chip rf-${chips.get(item.kind) ?? "in_review"}`}>
-                  {verbs.get(item.kind) ?? "Reviewed"}
-                </span>{" "}
-                <strong>{name(item.reviewerId)}</strong> on version {item.version},{" "}
-                <time dateTime={item.createdAt}>{when(item.createdAt)}</time>
-                {item.comments + item.replies > 0
-                  ? `, ${[
-                      ...(item.comments > 0 ? [plural(item.comments, "comment", "comments")] : []),
-                      ...(item.replies > 0 ? [plural(item.replies, "reply", "replies")] : []),
-                    ].join(" and ")}`
-                  : ""}
-                {item.summary === undefined ? "" : `: ${item.summary}`}
-              </li>
-            ))}
-        </ol>
       )}
     </div>
   );

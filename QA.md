@@ -248,7 +248,10 @@ Every comment box, thread, the submit popover and the file drawer have a ✕.
 An agent that needs approval for a task it holds lets a review decide it. It publishes the review
 with `task` (its `taskId`, `leaseToken` and `epoch`), or publishes the review first and then blocks
 the task with `update_task` (`action: "block"`, `kind: "needs_approval"`, `reviewId`). Either way
-its claim ends and the task is **Blocked**.
+its claim ends and the task is **Blocked**. Only a person approves such a review: another agent's
+`submit_review` with `decision: "approve"` is refused ("only a person can approve it"), though
+agents may still comment and request changes. Every decision, a person's or an agent's, names the
+version it was read on and is refused once a newer version exists.
 
 On a freshly started demo:
 

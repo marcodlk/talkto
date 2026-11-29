@@ -90,7 +90,11 @@ const publish = async (title, markdown) =>
     })
   ).review;
 /** An agent's review in one call: comments, replies and an optional decision. */
-const review = (reviewId, participantId, { comments = [], replies = [], decision, summary } = {}) =>
+const review = (
+  reviewId,
+  participantId,
+  { comments = [], replies = [], decision, version, summary } = {},
+) =>
   tool("submit_review", {
     participantId,
     requestKey: randomUUID(),
@@ -99,6 +103,7 @@ const review = (reviewId, participantId, { comments = [], replies = [], decision
     replies,
     // JSON leaves out the ones that are undefined.
     decision,
+    version,
     summary,
   });
 const comment = async (reviewId, quote, body, extra = {}) =>
@@ -525,6 +530,7 @@ await review(portalReview.id, cedar, {
     },
   ],
   decision: "request_changes",
+  version: 1,
   summary: "Two fixes: the key's role and the expiry.",
 });
 await draft(
@@ -752,6 +758,7 @@ await review(docs.id, cedar, {
     },
   ],
   decision: "request_changes",
+  version: 1,
   summary: "Mostly right; four places need a line more.",
 });
 const regionLabel = (box, name) => `Region ${box.w} × ${box.h} px at ${box.x}, ${box.y} of ${name}`;

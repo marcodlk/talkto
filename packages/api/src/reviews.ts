@@ -506,12 +506,17 @@ export const SubmittedReply = Schema.Struct({
 export type SubmittedReply = typeof SubmittedReply.Type;
 /**
  * `submit_review` as agents call it: several comments and replies, published at once, and an
- * optional decision on the current version. Without a decision the review's status stays.
+ * optional decision on the current version. Without a decision the review's status stays. A
+ * decision names the `version` it was read on, which must still be the current one.
  */
 export const SubmitReview = Schema.Struct({
   ...agent,
   requestKey: M.RequestKey,
   reviewId: M.ReviewId,
+  version: Schema.optionalKey(VersionNumber).annotate({
+    description:
+      "The version you read (read_review's version.number). Required with a decision; refused once a newer version exists.",
+  }),
   comments: Schema.optionalKey(
     Schema.Array(SubmittedComment).check(Schema.isMaxLength(maxSubmitted)),
   ),

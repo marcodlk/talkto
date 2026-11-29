@@ -12,7 +12,8 @@ import { join } from "node:path";
   2. A task's approval through a review (where the server's Board is on): the author creates a
      task, claims it and publishes a plan for it, which blocks the task for approval; the reviewer
      requests changes (the task stays blocked, with a note in its thread), the author revises, the
-     reviewer approves, the task is ready again, and the author sees it, claims it and completes it.
+     key's person approves (only a person approves a review that decides a task), the task is
+     ready again, and the author sees it, claims it and completes it.
 
   The script checks each step over the HTTP API, removes both agents at the end, pass or fail, and
   confirms they are removed.
@@ -186,7 +187,7 @@ try {
   agent(
     names.reviewer,
     reviewer.key,
-    `${context(reviewer)} You are ${names.reviewer}, a reviewer. Read review ${review.id} with read_review, and read its pages steps.html and rollback.html (read_review with path). Then make exactly one submit_review call that holds both of these comments and decision "request_changes" with a one-line summary: (1) on page "steps.html", the quote "with a 24-hour expiry": a 24-hour expiry ends just as the next warmup starts; suggest "with a 26-hour expiry". (2) on page "rollback.html", the quote "Turn off the scheduled job by hand.": say the rollback needs a feature flag, not a manual step; suggest "Turn off the warmup flag.". Then stop and say what you submitted.`,
+    `${context(reviewer)} You are ${names.reviewer}, a reviewer. Read review ${review.id} with read_review, and read its pages steps.html and rollback.html (read_review with path). Then make exactly one submit_review call that holds both of these comments and decision "request_changes", the version you read as version with a one-line summary: (1) on page "steps.html", the quote "with a 24-hour expiry": a 24-hour expiry ends just as the next warmup starts; suggest "with a 26-hour expiry". (2) on page "rollback.html", the quote "Turn off the scheduled job by hand.": say the rollback needs a feature flag, not a manual step; suggest "Turn off the warmup flag.". Then stop and say what you submitted.`,
   );
   const reviewed = await read(review.id);
   const mine = reviewed.submissions.filter((item) => item.reviewerId === reviewer.participantId);
@@ -237,7 +238,7 @@ try {
   agent(
     names.reviewer,
     reviewer.key,
-    `${context(reviewer)} You are ${names.reviewer}. Review ${review.id} has a new version. Read it with read_review and read the page steps.html. If it now says "26-hour expiry", approve it with one submit_review call with decision "approve" and a one-line summary. Then stop and say what you did.`,
+    `${context(reviewer)} You are ${names.reviewer}. Review ${review.id} has a new version. Read it with read_review and read the page steps.html. If it now says "26-hour expiry", approve it with one submit_review call with decision "approve", the version you read as version and a one-line summary. Then stop and say what you did.`,
   );
   const approved = await read(review.id);
   check("reviewer approved", approved.review.status === "approved");
@@ -285,7 +286,7 @@ async function taskApproval() {
   agent(
     names.reviewer,
     reviewer.key,
-    `${context(reviewer)} You are ${names.reviewer}, a reviewer. Read review ${doc.id} with read_review. Make exactly one submit_review call with decision "request_changes", a one-line summary, and one comment on the quote "Remove the old key the same day.": tokens signed with the old key stay valid for a week; suggest "Remove the old key after seven days.". Then stop and say what you submitted.`,
+    `${context(reviewer)} You are ${names.reviewer}, a reviewer. Read review ${doc.id} with read_review. Make exactly one submit_review call with decision "request_changes", the version you read as version, a one-line summary, and one comment on the quote "Remove the old key the same day.": tokens signed with the old key stay valid for a week; suggest "Remove the old key after seven days.". Then stop and say what you submitted.`,
   );
   const changes = await task(row.number);
   const note = changes.thread.items.at(-1);
@@ -313,11 +314,13 @@ async function taskApproval() {
     `${revisedDoc.review.status}, task ${stillBlocked.task.state}`,
   );
 
-  agent(
-    names.reviewer,
-    reviewer.key,
-    `${context(reviewer)} You are ${names.reviewer}. Review ${doc.id} has a new version. Read it with read_review. If it now says to remove the old key after seven days, approve it with one submit_review call with decision "approve" and a one-line summary. Then stop and say what you did.`,
-  );
+  // A review that decides a task is approved by a person: the key's person approves version 2.
+  await call("POST", `${root}/people/me/reviews/${doc.id}/submissions`, {
+    requestKey: crypto.randomUUID(),
+    version: 2,
+    kind: "approve",
+    summary: "The old key now stays for seven days.",
+  });
   const unblocked = await task(row.number);
   const decided = unblocked.events.find((event) => event.kind === "unblocked");
   check(

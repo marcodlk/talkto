@@ -52,7 +52,8 @@ export type Actor =
   | { readonly kind: "person"; readonly profile: TalkTo.PersonProfile };
 /**
  * A submission from either surface. A person's publishes their drafts; an agent's carries its
- * comments and replies. `version` is the version the person saw; an agent's is the current one.
+ * comments and replies. `version` is the version the reviewer read: a decision on any other
+ * version than the current one is refused, and an agent's decision must name it.
  */
 export type SubmitInput = {
   readonly requestKey: M.RequestKey;
@@ -62,6 +63,7 @@ export type SubmitInput = {
   | { readonly source: "drafts"; readonly version: number }
   | {
       readonly source: "inline";
+      readonly version: number | undefined;
       readonly comments: ReadonlyArray<RV.SubmittedComment>;
       readonly replies: ReadonlyArray<RV.SubmittedReply>;
     }
@@ -232,9 +234,9 @@ type Fingerprinted =
       readonly actor: M.ParticipantId | "person";
       readonly kind: RV.SubmissionKind;
       readonly summary: RV.Summary | undefined;
-      readonly version?: number;
-      readonly comments?: ReadonlyArray<RV.SubmittedComment>;
-      readonly replies?: ReadonlyArray<RV.SubmittedReply>;
+      readonly version: number | undefined;
+      readonly comments: ReadonlyArray<RV.SubmittedComment> | undefined;
+      readonly replies: ReadonlyArray<RV.SubmittedReply> | undefined;
     };
 const fingerprint = (value: Fingerprinted) =>
   Effect.promise(() =>
@@ -1643,9 +1645,10 @@ export const layer = Layer.effect(
           actor: actor.kind === "agent" ? actor.participantId : "person",
           kind: input.kind,
           summary: input.summary,
-          ...(input.source === "drafts"
-            ? { version: input.version }
-            : { comments: input.comments, replies: input.replies }),
+          version: input.version,
+          // Undefined values leave the fingerprint, so a person's submission hashes as before.
+          comments: input.source === "inline" ? input.comments : undefined,
+          replies: input.source === "inline" ? input.replies : undefined,
         });
         // Page text for every comment placed on, or carried to, the current version.
         const peeked = yield* peek(access, "reviews.submit", reviewId);
@@ -1697,7 +1700,11 @@ export const layer = Layer.effect(
               };
             }
             const row = yield* requireActive(tx, reviewId);
-            if (input.source === "drafts" && input.version !== row.currentVersion)
+            if (input.kind !== "comment" && input.version === undefined)
+              return yield* new E.InvalidInput({
+                message: `A decision names the version you read: give version (read_review returns it as version.number; the current version is ${row.currentVersion}).`,
+              });
+            if (input.version !== undefined && input.version !== row.currentVersion)
               return yield* stale(row, input.version);
             if (row.currentVersion !== peeked.current.number) return yield* moved();
             if (input.kind !== "comment" && reviewer.id === row.authorId)

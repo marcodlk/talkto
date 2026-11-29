@@ -650,7 +650,7 @@ const reviews = Effect.fn("Agent.reviews")(function* (
       return yield* service.list(access, { kind: "agent", participantId }, query, origin);
     }
     case RV.submitToolName: {
-      const { participantId, reviewId, requestKey, comments, replies, decision, summary } =
+      const { participantId, reviewId, requestKey, version, comments, replies, decision, summary } =
         command.input;
       return yield* service.submit(
         access,
@@ -658,6 +658,7 @@ const reviews = Effect.fn("Agent.reviews")(function* (
         reviewId,
         {
           source: "inline",
+          version,
           requestKey,
           kind: decision ?? "comment",
           ...present("summary", summary),

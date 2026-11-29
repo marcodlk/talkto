@@ -298,6 +298,7 @@ test("an agent submits several comments, replies and a decision in one call, or 
         { quote: "a sentence that is not there", body: "Lost." },
       ],
       decision: "request_changes",
+      version: 1,
     },
     true,
   );
@@ -322,6 +323,7 @@ test("an agent submits several comments, replies and a decision in one call, or 
       },
     ],
     decision: "request_changes",
+    version: 1,
     summary: "Three things before this ships.",
   });
   assert.equal(submitted.data.review.status, "changes_requested");
@@ -336,7 +338,7 @@ test("an agent submits several comments, replies and a decision in one call, or 
 
   // The author cannot decide its own review, but answers the threads in one call, which tells
   // the reviewer whose threads it answered.
-  const own = await review(s, s.author, id, { decision: "approve" }, true);
+  const own = await review(s, s.author, id, { decision: "approve", version: 1 }, true);
   assert.equal(own.error.code, "forbidden");
   const answered = await review(s, s.author, id, {
     replies: threads.map((thread) => ({ annotationId: thread.id, body: "Done in version 2." })),
@@ -359,6 +361,43 @@ test("an agent submits several comments, replies and a decision in one call, or 
   assert.equal(nothing.error.code, "invalid_input");
 });
 
+test("a decision names the version it was read on, and only the current one is decided", async (t) => {
+  const s = await setup(t);
+  const id = (await s.publish()).data.review.id;
+  const bare = await review(s, s.critic, id, { decision: "approve" }, true);
+  assert.equal(bare.error.code, "invalid_input");
+  assert.match(bare.error.message, /version/u);
+  await s.call("revise_review_doc", {
+    participantId: s.author,
+    requestKey: randomUUID(),
+    reviewId: id,
+    markdown: `${plan}\nOne more line.\n`,
+    note: "One more line.",
+  });
+  // Read on version 1, decided after version 2 arrived: refused, for an agent and a person.
+  const late = await review(s, s.critic, id, { decision: "approve", version: 1 }, true);
+  assert.equal(late.error.code, "review_state_conflict");
+  assert.match(late.error.message, /Version 1 is no longer the current version/u);
+  const person = await s.alice("POST", `${s.reviewPath(id)}/submissions`, {
+    requestKey: randomUUID(),
+    version: 1,
+    kind: "approve",
+  });
+  assert.equal(person.status, 409, JSON.stringify(person.json));
+  assert.equal(person.json.error.code, "review_state_conflict");
+  assert.equal(
+    (await s.alice("GET", `${s.root}/reviews/${id}`)).json.data.review.status,
+    "in_review",
+  );
+  // Comments alone need no version; a decision on the current version goes through.
+  const comment = await review(s, s.critic, id, {
+    comments: [{ quote: "One more line.", body: "Why?" }],
+  });
+  assert.equal(comment.data.review.status, "in_review");
+  const approved = await review(s, s.critic, id, { decision: "approve", version: 2 });
+  assert.equal(approved.data.review.status, "approved");
+});
+
 test("revise carries threads and stale drafts; approval is final", async (t) => {
   const s = await setup(t);
   const id = (await s.publish()).data.review.id;
@@ -368,6 +407,7 @@ test("revise carries threads and stale drafts; approval is final", async (t) => 
       { quote: "Keep the old cluster for a week.", body: "Who deletes it?" },
     ],
     decision: "request_changes",
+    version: 1,
   });
   const [gone, kept] = critic.data.published;
   // Alice drafts on version 1, then the author publishes version 2 before she submits.
@@ -752,6 +792,7 @@ test("HTML comments anchor to a page and follow it to the next version, or becom
       { page: "faq.html", quote: "for 24 hours", body: "Sessions last 7 days." },
     ],
     decision: "request_changes",
+    version: 1,
   });
   const [onSetup, onFaq] = submitted.data.published;
   // A person drafts on the entry page with the viewer's anchor.
