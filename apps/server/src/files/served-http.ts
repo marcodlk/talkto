@@ -20,16 +20,69 @@ const notFound = (meta: Envelope.Meta) =>
 const invalid = (status: number, message: string, meta: Envelope.Meta) =>
   Responses.failure(status, "invalid_input", message, meta);
 
+/** The server object's side of one upload: its lease on the object (server-object.ts). */
+export interface Leases {
+  readonly begin: () => Promise<Served.Admission>;
+  readonly renew: (attempt: string) => Promise<Served.Claim>;
+  readonly end: (attempt: string) => Promise<Served.Claim>;
+}
+const leases = (env: Env, object: Transfers.TransferObject): Leases => {
+  const server = env.SERVERS.getByName(object.serverId);
+  return {
+    begin: () => server.beginUpload(object.transferId, object.part),
+    renew: (attempt) => server.renewUpload(object.transferId, object.part, attempt),
+    end: (attempt) => server.endUpload(object.transferId, object.part, attempt),
+  };
+};
+/** A renewal that takes longer than this counts as lost, so the write stops inside its lease. */
+const renewTimeoutMillis = 20_000;
+const pause = (millis: number) => new Promise((resolve) => setTimeout(resolve, millis));
+const within = <A>(work: Promise<A>, millis: number) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("The server object did not answer.")), millis);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
+/** Release the lease, trying a little harder than once: an unreleased one blocks retries. */
+const release = async (lease: Leases, attempt: string): Promise<Served.Claim> => {
+  for (let tries = 1; ; tries++)
+    try {
+      return await lease.end(attempt);
+    } catch {
+      if (tries === 3) return "lost";
+      await pause(200);
+    }
+};
+/** What a running upload learned about its lease: null while it still holds it. */
+interface Hold {
+  lost: Exclude<Served.Claim, "held"> | null;
+}
+const unavailable = (meta: Envelope.Meta, cause?: unknown) =>
+  Responses.failure(
+    503,
+    "storage_unavailable",
+    "Transfers are unavailable for a moment. Try again.",
+    meta,
+    cause,
+  );
+
 /**
- * Write exactly the signed size, once. Content-Length is checked before the body is read, and
- * the body streams into the bucket through a `FixedLengthStream`, which fails on one byte more or
- * fewer; any failure deletes what was written, so the sender can run the same link again.
+ * Write exactly the signed size, once. Content-Length is checked before the body is read. The
+ * upload then takes the object's lease from the server object, so no other request writes it
+ * meanwhile, and renews it while the body streams into the bucket through a `FixedLengthStream`,
+ * which fails on one byte more or fewer. A failed write deletes what it wrote before it lets go
+ * of the lease, so the sender can run the same link again; a write whose lease was lost or
+ * closed by the server's deletion deletes its object even when it arrived whole.
  */
 const upload = async (
   request: Request,
   bucket: R2Bucket,
   key: string,
   bytes: number,
+  lease: Leases,
   meta: Envelope.Meta,
 ) => {
   const declared = request.headers.get("content-length");
@@ -41,13 +94,49 @@ const upload = async (
       `This link uploads exactly ${bytes} bytes; the request declares ${declared}.`,
       meta,
     );
-  if ((await bucket.head(key)) !== null)
+  let admission: Served.Admission;
+  try {
+    admission = await lease.begin();
+  } catch (cause) {
+    return unavailable(meta, cause);
+  }
+  if (admission.kind === "closed") return notFound(meta);
+  if (admission.kind === "busy")
+    return Responses.failure(
+      409,
+      "idempotency_conflict",
+      "Another upload of this object is still running. Wait for it; if it failed, run this upload again in two minutes.",
+      meta,
+    );
+  const { attempt } = admission;
+  let present: boolean;
+  try {
+    present = (await bucket.head(key)) !== null;
+  } catch (cause) {
+    await release(lease, attempt);
+    return unavailable(meta, cause);
+  }
+  if (present) {
+    await release(lease, attempt);
     return Responses.failure(
       412,
       "idempotency_conflict",
       "This object already arrived. Each link writes its object only once.",
       meta,
     );
+  }
+  const halt = new AbortController();
+  const claim: Hold = { lost: null };
+  const lose = (why: Exclude<Served.Claim, "held">) => {
+    claim.lost ??= why;
+    halt.abort();
+  };
+  const renewals = setInterval(() => {
+    within(lease.renew(attempt), renewTimeoutMillis).then(
+      (answer) => answer === "held" || lose(answer),
+      () => lose("lost"),
+    );
+  }, Served.renewMillis);
   let received = 0;
   let ended = false;
   const counted = new TransformStream<Uint8Array, Uint8Array>({
@@ -61,13 +150,21 @@ const upload = async (
   });
   const exact = new FixedLengthStream(bytes);
   const [sent, stored] = await Promise.allSettled([
-    (request.body ?? new Blob([]).stream()).pipeThrough(counted).pipeTo(exact.writable),
+    (request.body ?? new Blob([]).stream())
+      .pipeThrough(counted)
+      .pipeTo(exact.writable, { signal: halt.signal }),
     bucket.put(key, exact.readable, { httpMetadata: { contentType: "application/octet-stream" } }),
   ]);
-  if (sent.status === "fulfilled" && stored.status === "fulfilled")
-    return new Response(null, { status: 200 });
+  clearInterval(renewals);
+  if (sent.status === "fulfilled" && stored.status === "fulfilled" && claim.lost === null) {
+    const kept = await release(lease, attempt);
+    if (kept === "held") return new Response(null, { status: 200 });
+    claim.lost = kept;
+  }
   await bucket.delete(key).catch(() => undefined);
-  if (ended && received === bytes)
+  await release(lease, attempt);
+  if (claim.lost === "closed") return notFound(meta);
+  if (claim.lost === "lost" || (ended && received === bytes))
     return Responses.failure(
       503,
       "storage_unavailable",
@@ -216,20 +313,14 @@ export const ingress = async (
   try {
     live = await known(link.object.serverId);
   } catch (cause) {
-    return Responses.failure(
-      503,
-      "storage_unavailable",
-      "Transfers are unavailable for a moment. Try again.",
-      meta,
-      cause,
-    );
+    return unavailable(meta, cause);
   }
   if (!live) return notFound(meta);
   const { grant } = checked;
   const objectKey = Transfers.objectKey(link.object);
   if (grant.operation === "upload")
     return method === "PUT"
-      ? upload(request, mode.bucket, objectKey, grant.bytes, meta)
+      ? upload(request, mode.bucket, objectKey, grant.bytes, leases(env, link.object), meta)
       : Responses.failure(403, "forbidden", "This link only uploads.", meta);
   return method === "PUT"
     ? Responses.failure(403, "forbidden", "This link only downloads.", meta)

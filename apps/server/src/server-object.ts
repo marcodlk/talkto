@@ -43,6 +43,7 @@ import * as FileBindings from "./files/bindings.js";
 import * as FileRevocation from "./files/revocation.js";
 import * as FileRepository from "./files/repository.js";
 import * as Transfers from "./files/transfers.js";
+import * as Served from "./files/served.js";
 import { capabilities } from "./capabilities.js";
 import * as Pool from "./files/pool.js";
 import * as Reads from "./reads.js";
@@ -1777,6 +1778,68 @@ export class TalkToServer extends DurableObject<Env> {
         Effect.catchTag("ServerAccessDenied", () => Effect.succeed(null)),
         Effect.provide(this.application),
       ),
+    );
+  }
+  /**
+   * Admit one served upload to its object (files/served-http.ts): `busy` while another upload
+   * holds it, `closed` once this server is being deleted. Each call is an operation, so deletion
+   * waits for it, and no lease is granted after deletion begins.
+   */
+  async beginUpload(
+    transferId: M.TransferId,
+    part: Transfers.ObjectPart,
+  ): Promise<Served.Admission> {
+    return this.operation(
+      async (): Promise<Served.Admission> => {
+        const name = Served.leaseName(transferId, part);
+        const lease = Served.admit(
+          await this.ctx.storage.get<Served.UploadLease>(name),
+          crypto.randomUUID(),
+          Date.now(),
+        );
+        if (lease === null) return { kind: "busy" };
+        await this.ctx.storage.put(name, lease);
+        return { kind: "admitted", attempt: lease.attempt };
+      },
+      () => ({ kind: "closed" }),
+    );
+  }
+  /** Extend a running upload's lease, if it still holds it. */
+  async renewUpload(
+    transferId: M.TransferId,
+    part: Transfers.ObjectPart,
+    attempt: string,
+  ): Promise<Served.Claim> {
+    return this.claimUpload(transferId, part, attempt, false);
+  }
+  /**
+   * Release a finished upload's lease. `held` means its object stands; anything else means the
+   * upload must delete what it wrote, because deletion or another upload may have passed it.
+   */
+  async endUpload(
+    transferId: M.TransferId,
+    part: Transfers.ObjectPart,
+    attempt: string,
+  ): Promise<Served.Claim> {
+    return this.claimUpload(transferId, part, attempt, true);
+  }
+  private claimUpload(
+    transferId: M.TransferId,
+    part: Transfers.ObjectPart,
+    attempt: string,
+    release: boolean,
+  ): Promise<Served.Claim> {
+    return this.operation(
+      async (): Promise<Served.Claim> => {
+        const name = Served.leaseName(transferId, part);
+        const now = Date.now();
+        if (!Served.holds(await this.ctx.storage.get<Served.UploadLease>(name), attempt, now))
+          return "lost";
+        if (release) await this.ctx.storage.delete(name);
+        else await this.ctx.storage.put(name, { attempt, until: now + Served.leaseMillis });
+        return "held";
+      },
+      () => "closed",
     );
   }
   /**

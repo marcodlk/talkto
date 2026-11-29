@@ -95,6 +95,46 @@ const setup = async (t, options = {}) => {
   };
 };
 
+/**
+ * An upload body that sends its first half, then waits for `finish()`; `sent` settles once the
+ * first half left. The Worker takes the object's lease before it reads, so a short pause after
+ * `sent` leaves this upload holding it.
+ */
+const held = (payload) => {
+  let finish;
+  const gate = new Promise((resolve) => (finish = resolve));
+  let sent;
+  const started = new Promise((resolve) => (sent = resolve));
+  const half = Math.floor(payload.byteLength / 2);
+  let step = 0;
+  const body = new ReadableStream({
+    async pull(controller) {
+      if (step++ === 0) {
+        controller.enqueue(payload.subarray(0, half));
+        sent();
+        return;
+      }
+      await gate;
+      controller.enqueue(payload.subarray(half));
+      controller.close();
+    },
+  });
+  return {
+    body,
+    finish,
+    sent: started.then(() => new Promise((resolve) => setTimeout(resolve, 500))),
+  };
+};
+const deleteServer = (s) =>
+  s.x.call(
+    "user_alice",
+    "POST",
+    `/v1/accounts/${s.server.accountId}/servers/${s.server.id}/delete`,
+    {
+      confirmation: s.server.name,
+    },
+  );
+
 test("a deployment that serves transfers offers the tools and names its own limit", async (t) => {
   const s = await setup(t, { servedMaxBytes: 1_000_000 });
   const context = await s.call("get_context", {});
@@ -318,17 +358,69 @@ test("a link is checked in the Worker: a forged one, or any download, wakes no s
   assert.deepEqual(await lookups(s.x), [], "no server object was looked up");
 });
 
-test("a deleted server's links stop working", async (t) => {
+test("while one upload runs, another on the same link is refused and touches nothing", async (t) => {
+  const s = await setup(t);
+  const payload = randomBytes(1000);
+  const { data } = await s.prepare(payload);
+  const first = held(payload);
+  const running = s.put(data.uploadUrl, first.body, { "content-length": "1000" });
+  await first.sent;
+  const second = await s.put(data.uploadUrl, randomBytes(1000));
+  assert.equal(second.status, 409);
+  assert.match((await second.json()).error.message, /still running/);
+  // A second upload that breaks off is refused before it reads, so it deletes nothing either.
+  const broken = await s
+    .put(
+      data.uploadUrl,
+      new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("connection lost"));
+        },
+      }),
+      { "content-length": "1000" },
+    )
+    .then(
+      (response) => response.status,
+      () => "failed",
+    );
+  assert.ok(broken === 409 || broken === "failed", String(broken));
+  first.finish();
+  assert.equal((await running).status, 200);
+  assert.equal((await s.put(data.uploadUrl, randomBytes(1000))).status, 412);
+  await s.complete(data.transferId);
+  const fetched = await s.call("fetch_transfer", {
+    participantId: s.receiverId,
+    transferId: data.transferId,
+  });
+  const body = new Uint8Array(await (await s.get(fetched.data.url)).arrayBuffer());
+  assert.equal(sha256(body), sha256(payload), "the first upload's bytes are the ones kept");
+});
+
+const objects = async (s) => (await (await s.x.control("transfer-objects")).json()).keys;
+
+test("a deleted server's links stop working, even in a Worker that already checked them", async (t) => {
   const s = await setup(t);
   const payload = randomBytes(8);
+  // This Worker has now seen the server, so only the server object can still refuse.
   const { url } = await s.send(payload);
-  await s.x.call(
-    "user_alice",
-    "POST",
-    `/v1/accounts/${s.server.accountId}/servers/${s.server.id}/delete`,
-    { confirmation: s.server.name },
-  );
+  const { data } = await s.prepare(payload);
+  await deleteServer(s);
+  assert.equal((await s.put(data.uploadUrl, payload)).status, 404);
   assert.equal((await s.get(url)).status, 404);
+  assert.deepEqual(await objects(s), []);
+});
+
+test("an upload still running when its server is deleted keeps nothing", async (t) => {
+  const s = await setup(t);
+  const payload = randomBytes(1000);
+  const { data } = await s.prepare(payload);
+  const upload = held(payload);
+  const running = s.put(data.uploadUrl, upload.body, { "content-length": "1000" });
+  await upload.sent;
+  await deleteServer(s);
+  upload.finish();
+  assert.equal((await running).status, 404);
+  assert.deepEqual(await objects(s), []);
 });
 
 test("the dashboard's download goes through the served link under the file's name", async (t) => {
@@ -406,6 +498,19 @@ test("tokens: what is signed is what verifies, and only until expiry", async () 
   });
   for (const junk of ["", "u.1.2", "x.1.2.abc", `${token}x`, token.replace(/^u/, "d")])
     assert.equal((await Served.check(key, object, junk, 0)).kind, "invalid", junk);
+});
+
+test("an upload lease admits one holder until it ends or expires", async () => {
+  const Served = await load("../src/files/served.ts");
+  const lease = Served.admit(undefined, "first", 1000);
+  assert.deepEqual(lease, { attempt: "first", until: 1000 + Served.leaseMillis });
+  assert.equal(Served.admit(lease, "second", 1000 + Served.leaseMillis - 1), null);
+  assert.ok(Served.holds(lease, "first", 1000 + Served.leaseMillis - 1));
+  assert.ok(!Served.holds(lease, "second", 1000));
+  // A crashed holder never renews; its object is free again once the lease runs out.
+  assert.ok(!Served.holds(lease, "first", 1000 + Served.leaseMillis));
+  assert.equal(Served.admit(lease, "second", 1000 + Served.leaseMillis).attempt, "second");
+  assert.ok(Served.renewMillis * 3 < Served.leaseMillis, "a renewal is due well before expiry");
 });
 
 test("served transfers switch on only by choice, and never replace signed links", async (t) => {

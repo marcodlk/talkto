@@ -131,6 +131,42 @@ export const check = async (
     : { kind: "valid", grant: { operation: "download", fileName, expiresAt } };
 };
 
+/** How long an upload's lease lasts without a renewal; a crashed upload frees its object then. */
+export const leaseMillis = 2 * 60_000;
+/** How often a running upload renews its lease, well inside `leaseMillis`. */
+export const renewMillis = 30_000;
+/**
+ * One upload's claim on the object it writes, kept by the server object under `leaseName`. An
+ * object is free (no lease, or one past `until`) or held by one `attempt`. Only the holder
+ * writes, and a holder whose write fails deletes only its own bytes, so two requests on one link
+ * never overwrite or delete each other. Deleting the server closes every lease.
+ */
+export interface UploadLease {
+  readonly attempt: string;
+  /** Unix milliseconds. */
+  readonly until: number;
+}
+/** The server object's answer to an upload asking to begin. */
+export type Admission =
+  | { readonly kind: "admitted"; readonly attempt: string }
+  | { readonly kind: "busy" }
+  | { readonly kind: "closed" };
+/** Whether an upload still holds its lease: `lost` once it expired, `closed` once the server is deleted. */
+export type Claim = "held" | "lost" | "closed";
+/** Where the server object keeps one object's lease. */
+export const leaseName = (transferId: M.TransferId, part: Transfers.ObjectPart) =>
+  `upload:${transferId}/${part}`;
+/** A new lease for `attempt` when the object is free at `now`, or null while another holds it. */
+export const admit = (
+  current: UploadLease | undefined,
+  attempt: string,
+  now: number,
+): UploadLease | null =>
+  current !== undefined && current.until > now ? null : { attempt, until: now + leaseMillis };
+/** Whether `attempt` holds `current` at `now`. */
+export const holds = (current: UploadLease | undefined, attempt: string, now: number) =>
+  current !== undefined && current.attempt === attempt && current.until > now;
+
 /** The path of a served link: the object's owners, then the token, then which object. */
 export const linkPath = (object: Transfers.TransferObject, token: string) =>
   `${pathPrefix}${object.serverId}/${object.transferId}/${token}/${object.part}`;
