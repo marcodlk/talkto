@@ -22,7 +22,7 @@ import { DraftBody, DraftCard, Rail, Thread, ThreadBody, type Mark } from "./com
 import { SubmitSurface } from "./submit.js";
 import { Popover, spotOf, useSurfaces, type Spot, type SurfaceSpec } from "./surface.js";
 import { commentOf, headingOf, isPicture, regionOf, type Pending } from "./targets.js";
-import { MarkdownDocument } from "./markdown.js";
+import { GuardLinks, MarkdownDocument } from "./markdown.js";
 import { Lightbox } from "./region.js";
 import type { Picked } from "./site.js";
 
@@ -689,11 +689,13 @@ export function ReviewFrame({
               </Suspense>
             ) : changes && data.previous !== undefined && data.version.markdown !== undefined ? (
               <Suspense fallback={<p className="rf-status">Loading changes…</p>}>
-                <MarkdownDiff
-                  originalMarkdown={data.previous.markdown}
-                  modifiedMarkdown={data.version.markdown}
-                  documentId={`${review.id}:${data.previous.number}:${shown}`}
-                />
+                <GuardLinks onNote={setNote}>
+                  <MarkdownDiff
+                    originalMarkdown={data.previous.markdown}
+                    modifiedMarkdown={data.version.markdown}
+                    documentId={`${review.id}:${data.previous.number}:${shown}`}
+                  />
+                </GuardLinks>
               </Suspense>
             ) : (
               <MarkdownDocument
@@ -708,6 +710,7 @@ export function ReviewFrame({
                   if (id !== null) openThread(id, markSpot(id));
                 }}
                 onPicked={picked}
+                onNote={setNote}
                 guarded={surfaces.guarded}
               />
             )}

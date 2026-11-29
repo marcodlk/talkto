@@ -239,3 +239,22 @@ test("the back arrow goes only to a page of TalkTo itself", async (t) => {
   ])
     assert.equal(backPath(value, origin), null, String(value));
 });
+
+test("a link in a Markdown version scrolls to its own heading, and opens nothing else", async (t) => {
+  const { markdownLink } = await load(t, "/src/review-frame/links.ts");
+  assert.deepEqual(markdownLink("#rollback"), { kind: "fragment" });
+  for (const href of [
+    "https://example.com/runbook",
+    "http://example.com",
+    "//example.com/x",
+    "mailto:ops@example.com",
+    "www.example.com",
+    "other.md",
+    "/app/servers",
+  ])
+    assert.deepEqual(
+      markdownLink(href),
+      { kind: "held", note: `Links to other sites do not open in a review: ${href}` },
+      href,
+    );
+});

@@ -56,3 +56,14 @@ export const backPath = (value: string | null, origin: string): string | null =>
   }
   return target.origin === origin ? `${target.pathname}${target.search}${target.hash}` : null;
 };
+
+/**
+ * What a click on a link in a Markdown version does: a fragment scrolls the document, anything
+ * else stays put and the review shows where it led, as a page's link to another site does.
+ */
+export const markdownLink = (
+  href: string,
+): { readonly kind: "fragment" } | { readonly kind: "held"; readonly note: string } =>
+  href.startsWith("#")
+    ? { kind: "fragment" }
+    : { kind: "held", note: `Links to other sites do not open in a review: ${href}` };
