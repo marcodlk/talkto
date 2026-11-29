@@ -179,8 +179,11 @@ export const baseHeaders = () => ({
 export const frameGoneScript = `parent.postMessage({ type: "plannotator-frame-gone" }, "*");\n`;
 /** The page served in place of a frame document this server no longer holds. */
 export const frameGonePage = `<!doctype html><meta charset="utf-8"><script src="${routePrefix}frame-gone.js"></script>`;
-/** Most frame documents one server holds at once, and for how long. */
-export const maxFrames = 64;
+/** The page documents a server object keeps, at most, in bytes of memory (service.ts `Memory`). */
+export const maxFrameCacheBytes = 32 * 1_048_576;
+/** The page texts and HTML a server object keeps, at most, in bytes of memory. */
+export const maxTextCacheBytes = 32 * 1_048_576;
+/** How long a server holds a frame document. */
 export const frameMillis = 3_600_000;
 /** Largest frame document: the largest page and the viewer's additions to it. */
 export const maxFrameBytes = 2_097_152 + 262_144;

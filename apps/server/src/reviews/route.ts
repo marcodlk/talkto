@@ -129,6 +129,10 @@ export const serve = async (
   const server = holder(serverId.value);
   if (request.method === "POST") {
     if (frame !== undefined) return refusal(405, "Method not allowed.", false);
+    // The address is checked before the body is read: a forged one costs no upload.
+    const page = await server.reviewFile(target);
+    if (page.kind !== "file" || !RV.isPage(filePath.value))
+      return refusal(403, "This address is not valid.", false);
     const document = await readDocument(request);
     if (document === null) return refusal(413, "The page is too large to show.", false);
     const id = await server.keepReviewFrame(target, document);

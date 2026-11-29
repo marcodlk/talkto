@@ -10,6 +10,7 @@ import * as Signal from "../update-signal.js";
 import * as WakeSchedule from "../wakes/schedule.js";
 import * as TalkTo from "../talkto.js";
 import * as Anchors from "./anchors.js";
+import * as Cache from "./cache.js";
 import * as Contents from "./contents.js";
 import * as Files from "./files.js";
 import * as Model from "./model.js";
@@ -206,8 +207,8 @@ interface Frame {
 export class Memory extends Context.Service<
   Memory,
   {
-    readonly texts: Map<string, Contents.Source>;
-    readonly frames: Map<string, Frame>;
+    readonly texts: Cache.Bounded<Contents.Source>;
+    readonly frames: Cache.Bounded<Frame>;
     /** Objects being uploaded by requests still running (contents.ts). */
     readonly staged: Map<string, number>;
     /** The server's file-address key once it is stored: it never changes. */
@@ -215,7 +216,15 @@ export class Memory extends Context.Service<
   }
 >()("@talkto/reviews/Memory") {}
 export const memory = () =>
-  Memory.of({ texts: new Map(), frames: new Map(), staged: new Map(), key: { value: null } });
+  Memory.of({
+    texts: Cache.bounded(
+      Files.maxTextCacheBytes,
+      (source) => Cache.stringBytes(source.html) + Cache.stringBytes(source.text),
+    ),
+    frames: Cache.bounded(Files.maxFrameCacheBytes, (frame) => Cache.stringBytes(frame.html)),
+    staged: new Map(),
+    key: { value: null },
+  });
 /** Document reviews' application service. */
 export class Reviews extends Context.Service<Reviews, Interface>()("@talkto/Reviews") {}
 
@@ -2109,9 +2118,8 @@ export const layer = Layer.effect(
         const served = yield* fileOf(request);
         if (served.kind !== "file" || !RV.isPage(request.path)) return null;
         if (new TextEncoder().encode(document).length > Files.maxFrameBytes) return null;
-        for (const [id, kept] of frames)
-          if (now - kept.at > Files.frameMillis || frames.size >= Files.maxFrames)
-            frames.delete(id);
+        for (const [id, kept] of [...frames.entries()])
+          if (now - kept.at > Files.frameMillis) frames.delete(id);
         const id = Encoding.encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
         frames.set(id, { reviewId: request.reviewId, path: request.path, html: document, at: now });
         return id;

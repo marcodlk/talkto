@@ -778,6 +778,12 @@ test("an HTML site is published, read and served from its signed address with a 
     },
   );
   assert.equal(forgedFrame.status, 403);
+  // A forged address is refused before its body is read: a too-large one is not a 413.
+  const forgedLarge = await s.x.raw(
+    `${swap(`${version}.${expires}.${"A".repeat(22)}`)}setup.html`,
+    { method: "POST", body: "x".repeat(3_000_000) },
+  );
+  assert.equal(forgedLarge.status, 403);
 });
 
 test("serving a file and reading a review write nothing once the files key exists", async (t) => {

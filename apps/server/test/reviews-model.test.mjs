@@ -374,3 +374,27 @@ test("a files key that does not decode makes and opens no address", async () => 
     await assert.rejects(Files.verify(broken, reviewId, zero, Date.now()), broken);
   }
 });
+
+test("a server's memory holds entries up to a byte budget, dropping the least recently used", async () => {
+  const Cache = await load("../src/reviews/cache.ts");
+  const cache = Cache.bounded(10, (value) => value.length);
+  cache.set("a", "aaaa");
+  cache.set("b", "bbbb");
+  assert.equal(cache.get("a"), "aaaa", "a is now the most recent");
+  cache.set("c", "cccc");
+  assert.equal(cache.get("b"), undefined, "b, the least recent, made room");
+  assert.deepEqual(
+    [...cache.entries()].map(([key]) => key),
+    ["a", "c"],
+  );
+  assert.equal(cache.bytes(), 8);
+  cache.set("big", "x".repeat(11));
+  assert.equal(cache.get("big"), undefined, "larger than the budget: not kept");
+  assert.equal(cache.bytes(), 8, "and nothing dropped for it");
+  cache.set("a", "aaaaaaaaaa");
+  assert.deepEqual(
+    [...cache.entries()].map(([key]) => key),
+    ["a"],
+  );
+  assert.equal(cache.bytes(), 10);
+});

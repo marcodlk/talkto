@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type * as M from "@talkto/api/models";
 import * as RV from "@talkto/api/reviews";
 import * as E from "@talkto/api/errors";
+import type * as Cache from "./cache.js";
 import * as Dom from "./dom.js";
 import * as Files from "./files.js";
 import type * as Model from "./model.js";
@@ -61,7 +62,7 @@ const noFiles = () =>
 export interface Deps {
   readonly files: Files.ReviewFiles["Service"];
   /** Pages already read, by object key. */
-  readonly texts: Map<string, Source>;
+  readonly texts: Cache.Bounded<Source>;
   /** Objects being uploaded by requests still running, with how many. */
   readonly staged: Map<string, number>;
   /** The SHA-256 of every file a stored version holds. */
@@ -93,7 +94,6 @@ export const make = ({ files, texts: textCache, staged, referenced }: Deps) => {
       let source = textCache.get(key);
       if (source === undefined) {
         source = sourceOf(yield* readObject(key));
-        if (textCache.size > 256) textCache.clear();
         textCache.set(key, source);
       }
       texts.set(path, pageOf(source));
