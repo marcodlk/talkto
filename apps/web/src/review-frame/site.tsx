@@ -19,8 +19,10 @@ import type { Mode, Preset } from "./bar.js";
   One page of an HTML version in the document viewer. The page's HTML comes from the version's
   signed files address; the viewer builds the framed document (the page, its annotation bridge
   and link guard), and TalkTo keeps it and serves it below the page (`frameUrl`), under the files
-  route's policy: nothing from other hosts, no connections. The frame is sandboxed with scripts
-  and dialogs only (the viewer's default), so the page runs as an opaque origin.
+  route's policy (reviews/files.ts): nothing loaded from other hosts and no fetch or sockets. The
+  frame is sandboxed with scripts and dialogs only (the viewer's default), so the page runs as an
+  opaque origin. The page's scripts still run, and the policy does not cover WebRTC or DNS
+  prefetch, so a hostile page can still send data to another host from the reader's browser.
 
   Annotate mode pins what is clicked: any element, a picture, a node of an inline SVG diagram
   (pinpoint: an outline and a label on hover). Interact mode leaves the page alone: links, tabs and

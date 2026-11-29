@@ -402,6 +402,12 @@ covers the Review link on a Board row, the task's Review fact and the decision p
 
 ## Known limits
 
+- An HTML review's scripts run in the reader's browser. Its policy blocks loading from other hosts
+  and fetch, XHR and sockets, but CSP does not cover WebRTC, and browsers do not reliably apply it
+  to DNS prefetch or preconnect hints. A hostile page's scripts could still send data from the
+  reviewer's browser to an outside host. Review HTML only from authors you trust, or publish it as
+  Markdown.
+
 - A comment quotes text within one block. A selection across blocks (two list items, say) can be
   refused as not found. Select within one paragraph, item or cell.
 - The highlight for a quote that appears twice in one block lands on the first copy. The thread

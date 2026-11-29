@@ -795,6 +795,10 @@ test("an HTML site is published, read and served from its signed address with a 
   assert.equal(headed.status, 200);
   assert.match(headed.headers.get("etag") ?? "", /^".+"$/u);
   assert.equal(await headed.text(), "");
+  // DNS prefetch is off on every files response, a refusal's too.
+  assert.equal(headed.headers.get("x-dns-prefetch-control"), "off");
+  const refusedFile = await s.x.raw(`${base.pathname.replace(id, randomUUID())}index.html`);
+  assert.equal(refusedFile.headers.get("x-dns-prefetch-control"), "off");
   const style = await s.x.raw(frameUrl.pathname.replace(/setup\.html$/u, "style.css"));
   assert.equal(style.status, 200);
   assert.equal(style.headers.get("content-type"), "text/css; charset=utf-8");

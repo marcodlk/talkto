@@ -152,10 +152,15 @@ export const filesUrl = (
 ) => `${origin}${routePrefix}${serverId}/${reviewId}/${value}/`;
 
 /**
- * Every served file's policy: nothing from another origin, no connections (`connect-src 'none'`),
- * no forms, no frames, and a sandbox like the viewer's frame (scripts and dialogs, an opaque
- * origin), so even a page opened on its own cannot act as TalkTo's origin. Inline scripts and
- * styles run: the pages are the author's.
+ * Every served file's policy: nothing loaded from another origin, no fetch, XHR, WebSocket or
+ * EventSource (`connect-src 'none'`), no forms, no frames, and a sandbox like the viewer's frame
+ * (scripts and dialogs, an opaque origin), so even a page opened on its own cannot act as TalkTo's
+ * origin. Inline scripts and styles run: the pages are the author's.
+ *
+ * This is not a seal. CSP does not govern WebRTC, and browsers do not reliably apply it to DNS
+ * prefetch or preconnect hints, so a hostile page's scripts can still send data from the reader's
+ * browser to another host (QA.md, known limits). `x-dns-prefetch-control: off` turns off the
+ * prefetching that browsers honor it for.
  */
 export const contentSecurityPolicy = [
   "default-src 'none'",
@@ -178,6 +183,7 @@ export const baseHeaders = () => ({
   "content-security-policy": contentSecurityPolicy,
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
+  "x-dns-prefetch-control": "off",
   // The frame is an opaque origin: its module scripts and fonts are cross-origin requests.
   "access-control-allow-origin": "*",
   "cross-origin-resource-policy": "cross-origin",
